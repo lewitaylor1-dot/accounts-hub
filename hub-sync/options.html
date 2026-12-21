@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en-GB">
+<head><meta charset="utf-8"><title>HubAIO</title><link rel="stylesheet" href="ui.css">
+<style>select{font:inherit;color:var(--fg);background:var(--sunk);border:1px solid var(--line-strong);border-radius:9px;padding:9px 11px;width:100%}.wrap{max-width:760px;margin:0 auto;padding:28px 20px 60px;display:grid;gap:18px}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.two{grid-template-columns:1fr}}</style>
+</head>
+<body>
+<div class="wrap">
+  <div><span class="label">Accounts Hub</span><h1>HubAIO</h1><p class="dim" style="margin:6px 0 0">Reads this profile's Amazon stores on a schedule and sends new orders, Subscribe &amp; Save and spend to your Accounts Hub. It only reads pages; it never buys, edits or cancels.</p></div>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between"><span class="label">Connection</span><span class="dim" style="font-size:12.5px">This profile&rsquo;s ID: <b class="mono" id="pid">…</b> <button class="small-run" id="disconnect" title="Remove the hub connection from this profile">Disconnect</button></span></div>
+    <div class="field"><label for="devName">Name this copy</label><div class="row" style="flex-wrap:nowrap"><input id="devName" maxlength="40" placeholder="e.g. Laptop · Multilogin · Graver" autocomplete="off"><button class="small-run" id="devSave">Save</button></div><span class="hint">Shown in the hub next to this copy, so you can tell where each one is (which computer, Chrome or Multilogin).</span><span class="msg" id="devMsg"></span></div>
+    <div class="field cn-field"><label for="code">Connection code</label><div class="row" style="flex-wrap:nowrap"><input id="code" class="mono" placeholder="Paste the HUBAIO1:… code from the hub" autocomplete="off"><button class="primary" id="connect">Connect</button></div>
+      <span class="hint">In the hub: Accounts › open this account › <b>Connect HubAIO</b> › Copy code. It fills in everything below and tests it.</span><span class="msg" id="codeMsg"></span></div>
+    <details id="manual"><summary class="dim" style="cursor:pointer;font-size:13px">Or enter the details by hand</summary><div style="display:grid;gap:14px;margin-top:12px">
+    <div class="field"><label for="hubUrl">Hub address</label><input id="hubUrl" placeholder="https://hub.taylorcrest.co.uk"></div>
+    <div class="field"><label for="token">Sync token</label><input id="token" type="password" placeholder="hub_…"><span class="hint">Easiest is the connection code above, which fills this in for you.</span></div>
+    <div class="field"><label for="key">Sync key for this account</label><input id="key" class="mono" placeholder="acc-…"><span class="hint">From the hub: Accounts page → this account's card → Copy sync key. Different for every account.</span></div>
+    <div class="row"><button class="primary" id="save">Save and test</button><span class="msg" id="testMsg"></span></div>
+    </div></details>
+  </section>
+
+  <section class="card">
+    <span class="label">Schedule</span>
+    <div class="field"><span class="lbl" style="font-weight:600;font-size:13px">When to run</span>
+      <label class="row" style="gap:8px;cursor:pointer"><input type="radio" name="mode" id="modeAmpm" value="ampm" style="width:auto"> Twice a day at varying times (recommended)</label>
+      <div class="hint" style="margin:-2px 0 4px 24px">One random time each morning (<span id="amTxt">08:00–11:30</span>) and one each afternoon or evening (<span id="pmTxt">14:00–21:30</span>). New times every day, different for every profile. <span id="todayTxt"></span></div>
+      <label class="row" style="gap:8px;cursor:pointer"><input type="radio" name="mode" id="modeCustom" value="custom" style="width:auto"> At set times</label>
+      <input id="times" class="mono" placeholder="08:00, 18:00" style="margin-left:24px;width:calc(100% - 24px)">
+      <span class="hint">If this profile was closed at run time, it catches up 2 minutes after the profile opens. The profile has to be open for a run to happen.</span></div>
+    <div class="field"><label for="runIn">Run in</label><select id="runIn"><option value="tab">A background tab in my current window</option><option value="window">A separate minimised window</option></select><span class="hint">The tab opens without taking focus and closes itself when the run finishes.</span></div>
+    <div class="row"><label class="row" style="gap:8px;cursor:pointer"><input type="checkbox" id="enabled" style="width:auto"> Automatic runs on</label></div>
+    <div class="row"><button id="saveSched">Save schedule</button><button class="primary" id="runNow">Run all stores now</button><span class="msg" id="runMsg"></span></div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between"><span class="label">Stores</span><span class="dim" id="lastRun"></span></div>
+    <span class="hint" style="margin-top:-8px">Fixed a sign-in or robot check? Press Run next to that store to re-run just that one.</span>
+    <div class="res" id="results"><div class="dim">No runs yet.</div></div>
+  </section>
+
+  <section class="card">
+    <span class="label">Activity</span>
+    <div class="log" id="log">Nothing yet.</div>
+    <div class="row"><button id="copyDiag">Copy diagnostics for Claude</button><button id="copyHub">Copy last results for the hub</button><button id="resetCache">Re-read all order details</button><span class="msg" id="toolMsg"></span></div>
+    <span class="hint">If a store's figures look wrong, run once, then press Copy diagnostics and paste it to Claude. It contains page outlines from the stores (no passwords or card numbers beyond the last four digits).</span>
+  </section>
+</div>
+<script src="options.js"></script>
+</body>
+</html>

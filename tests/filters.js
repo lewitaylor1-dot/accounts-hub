@@ -1,0 +1,28 @@
+const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE settings(user_id INT, discord_url TEXT, sheet_secret TEXT)'); db.exec("INSERT INTO settings VALUES(1,NULL,NULL)");
+let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
+let CANDS = {}; const S = { catalog: async (uid, q) => { const k = Object.keys(CANDS).find(k => q.keywords && q.keywords.toLowerCase().includes(k)); return k ? CANDS[k] : []; }, buyBox: async (u, m, a) => ({ prices: Object.fromEntries(a.map(x => [x, 500])) }), fees: async (u, m, l) => Object.fromEntries(l.map(x => [x.asin, 40])) };
+const D = require('/home/claude/amazon-hub/deals.js')({ db, now: () => new Date().toISOString(), sp: () => S, discordPost: async () => ({ ok: true }) });
+const u = D.unfit;
+chk(u('Electronics', 'Samsung 75" QN90D Neo QLED 4K Smart TV', { pkgKg: 38, pkgCm: 185 }) === null, '75" TV (38 kg, 185 cm box) allowed');
+chk(u('Electronics', 'Sonos Arc Ultra Soundbar', { pkgKg: 9, pkgCm: 130 }) === null, 'soundbar (130 cm box) allowed');
+chk(/too big.*kg/.test(u('Sports', 'Weight bench and 50kg plates', { pkgKg: 62 }) || ''), 'a 62 kg box is too big for FBA');
+chk(/too big.*cm/.test(u('Toys', 'Kids climbing frame', { pkgKg: 25, pkgCm: 210 }) || ''), 'a 210 cm box is too big for FBA');
+chk(u(null, 'Bosch Serie 4 Freestanding Dishwasher', {}) === 'large appliance', 'dishwasher: large appliance');
+chk(u(null, 'Samsung American Style Fridge Freezer', {}) === 'large appliance', 'fridge freezer: large appliance');
+chk(u(null, '4 Seater Rattan Garden Furniture Set', {}) === 'garden furniture', 'rattan set: garden furniture');
+chk(u(null, '6ft Pre-Lit Artificial Christmas Tree', {}) === 'christmas décor', 'Christmas tree: Christmas décor');
+chk(u(null, 'Cadbury Selection Box', {}) === null && u(null, 'LEGO Advent Calendar', {}) === null, 'Christmas gifts (selection box, LEGO) still allowed');
+chk(u(null, 'Ninja Foodi MAX Dual Zone Air Fryer AF400UK', { pkgKg: 9, pkgCm: 48 }) === null, 'Ninja air fryer allowed');
+chk(/^large appliances/.test(u('Large Appliances', 'Some built in thing', {}) || ''), 'Amazon category Large Appliances skipped');
+const pl = D.privateLabel;
+chk(/no brand/.test(pl(1, 'Generic', 5) || '') && pl(1, '', 1) === null, 'brand "Generic": private label; brand unknown: not judged');
+chk(/private label/.test(pl(1, 'GOHHME', 1) || '') && pl(1, 'GOHHME', 9) === null, 'made-up brand with 1 seller skipped, with 9 sellers allowed');
+chk(pl(1, 'WORX', 1) === null && pl(1, 'LEGO', 2) === null && pl(1, 'Philips', 1) === null, 'real brands never caught (WORX, LEGO, Philips)');
+db.exec("INSERT OR IGNORE INTO deal_rules(user_id) VALUES(1)");
+(async () => {
+  CANDS['dishwasher'] = [{ asin: 'B0DISHW000', title: 'Bosch Serie 4 SMS4HVI33G Freestanding Dishwasher', brand: 'Bosch', specs: { pkgKg: 48, pkgCm: 90 } }];
+  db.prepare("INSERT INTO deal_items(user_id,url,title,price,seen_at) VALUES(1,'https://shop.test/d','Bosch Serie 4 SMS4HVI33G Freestanding Dishwasher',399,?)").run(new Date().toISOString());
+  await D.matchPub(1, 1); const r = db.prepare('SELECT status, reason FROM deal_items WHERE id=1').get();
+  chk(r.status === 'no' && /large appliance|too big/.test(r.reason || ''), 'a dishwasher drop is set aside with its reason (' + r.reason + '), never priced or photo-checked');
+  console.log(ok ? 'ALL OK' : 'SOME FAILED');
+})();

@@ -1,0 +1,63 @@
+#aw-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  width: 230px;
+  font-family: "Amazon Ember", Arial, sans-serif;
+  font-size: 13px;
+  color: #0f1111;
+  background: #fff;
+  border: 1px solid #d5d9d9;
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(15, 17, 17, 0.18);
+  overflow: hidden;
+}
+#aw-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  background: #12151c;
+  border-bottom: 2px solid #d2b071;
+  color: #fff;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+#aw-min { cursor: pointer; padding: 0 4px; user-select: none; }
+#aw-body { padding: 10px; }
+#aw-count { font-size: 12px; color: #565959; margin-bottom: 8px; }
+.aw-btn {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid #d5d9d9;
+  background: #f7fafa;
+  cursor: pointer;
+  font-size: 13px;
+}
+.aw-btn:hover { background: #eff3f3; }
+.aw-primary { background: #ffd814; border-color: #fcd200; font-weight: 600; }
+.aw-primary:hover { background: #f7ca00; }
+.aw-quiet { color: #565959; font-size: 12px; }
+#aw-msg { margin-top: 6px; font-size: 12px; min-height: 15px; }
+.aw-ok { color: #067d62; }
+.aw-err { color: #b12704; }
+
+#aw-sel {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0f1111;
+  background: #f0f2f2;
+  border-radius: 6px;
+  padding: 5px 7px;
+  margin-bottom: 7px;
+  line-height: 1.3;
+}
+
+#aw-panel[hidden] { display: none; }
+.aw-reading { outline: 3px solid #d2b071 !important; outline-offset: 4px; border-radius: 8px; background: rgba(210,176,113,.12) !important; transition: outline-color .2s; }
+.aw-read { outline: 1px dashed rgba(98,201,156,.7) !important; outline-offset: 4px; border-radius: 8px; }

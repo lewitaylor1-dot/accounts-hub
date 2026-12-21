@@ -1,0 +1,16 @@
+const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE settings(user_id INT, discord_url TEXT)');
+const D = require('/home/claude/amazon-hub/deals.js')({ db, now: () => new Date().toISOString(), sp: () => ({}), discordPost: async () => ({ ok: true }) });
+let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
+const R = { ai_key: 'k', ai_auto: 1 }, R0 = { };
+const g = (o, r = R) => D.gateOf({ conf: 90, match: 'name', price: 10, bb: 16, roi: 40, ai_check: null, ...o }, r);
+chk(g({ match: 'barcode', conf: 95 }) === null, 'barcode 95% · no doubts → sent');
+chk(/only 85% confident/.test(g({ match: 'barcode', conf: 85 }) || ''), 'barcode 85% → held');
+chk(/too good/.test(g({ match: 'barcode', conf: 95, bb: 31 }) || ''), 'barcode but Amazon 3.1× the shop price → held until Claude confirms');
+chk(g({ match: 'barcode', conf: 95, bb: 31, ai_check: 'same' }) === null, '...and sent once Claude confirms');
+chk(/hasn't confirmed/.test(g({ conf: 92 }) || ''), 'name 92% · no Claude verdict yet → held');
+chk(g({ conf: 92, ai_check: 'same' }) === null, 'name 92% · Claude same → sent');
+chk(g({ conf: 80, ai_check: 'same' }) == null, 'name 80% with Claude same → sent (Claude decides)'); chk(g({ conf: 80, ai_check: 'unsure2' }) == null, 'still unsure after the closer look → sent with a warning'); chk(/only 80% confident/.test(g({ conf: 80 }) || ''), 'name 80% not checked yet → held');
+chk(/isn't sure/.test(g({ conf: 95, match: 'barcode', ai_check: 'unsure', ai_why: 'pack size not stated on Amazon' }) || ''), 'Claude unsure → held, with the reason');
+chk(/needs your check/.test(g({ conf: 95 }, R0) || ''), 'no Claude key: name matches never go out on their own');
+chk(g({ conf: 60, ok_by: 'you' }) === null, 'you pressed Right → sent');
+console.log(ok ? 'PASS' : 'FAIL');

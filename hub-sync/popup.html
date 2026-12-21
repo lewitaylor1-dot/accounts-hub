@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en-GB">
+<head><meta charset="utf-8"><link rel="stylesheet" href="ui.css">
+<style>body{width:340px;overflow-x:hidden}.wrap{padding:16px;display:grid;gap:12px}</style></head>
+<body>
+<div class="wrap">
+  <div><span class="label">Accounts Hub</span><h1 style="font-size:22px">HubAIO</h1><div class="dim" id="who" style="font-size:12.5px;margin-top:4px"></div></div>
+  <div class="res" id="results"></div>
+  <div class="dim" id="when" style="font-size:12px"></div>
+  <div class="row" style="gap:6px"><button class="primary" id="oaAdd" style="flex:1">＋ Add OA buy</button><button id="oaLead" style="flex:1" title="Save this product as a lead you haven't bought: it's watched and you get an alert when it's at your price">＋ Log lead (not bought)</button></div>
+  <div class="row"><button id="run">Run all</button><button id="toolsBtn">Tools <span class="tool-badge" id="toolBadge" hidden></span></button><button id="hub">Open hub</button><button id="opts">Settings</button></div>
+  <div class="msg" id="msg"></div>
+</div>
+<div class="wrap" id="toolsView" hidden>
+  <div class="row" style="justify-content:space-between"><div><span class="label">HubAIO</span><h1 style="font-size:22px">Tools</h1></div><button id="toolsBack">Back</button></div>
+  <div class="dim" id="toolWhere" style="font-size:12px;word-break:break-all"></div>
+  <div id="toolList" class="tool-list"></div>
+  <div class="msg err" id="toolErr"></div>
+</div>
+<div class="wrap" id="awView" hidden>
+  <div class="row" style="justify-content:space-between"><div><span class="label">HubAIO · Tools</span><h1 style="font-size:22px">Acc Warmer</h1></div><button id="awBack">Back</button></div>
+  <div class="dim" style="font-size:12px">Press Start and watch: Amazon first, item by item, then Google, all in one tab.</div>
+  <div class="field"><label for="awCat">Category</label><select id="awCat"></select><span class="hint" id="awCatNote" style="color:var(--ok)"></span></div>
+  <div class="field"><label for="awBand">Price band</label><select id="awBand"></select></div>
+  <div class="field"><label for="awKw">Keyword (optional)</label><input id="awKw" placeholder="e.g. hoof supplement, drawer organiser" autocomplete="off"></div>
+  <button class="primary" id="awOpen">Start</button>
+  <div class="dim" style="font-size:12px;margin-top:-4px">One tab: Best Sellers first, then the top best sellers in your band, then item to item through what Amazon links from each one. Then the Google searches and their top results, the same tab, scrolled slowly so you can take notes.</div>
+  <div class="field"><label for="awCount">Number of items to check</label><input id="awCount" type="number" min="1" max="500" step="1" value="20"><span class="hint">It reads this many Amazon items, then moves on to Google. Each item gets at least 40 seconds: longer listings get more, up to 2 minutes. Each product: Best Sellers Rank, "bought in past month", who sells it, how many sellers.</span></div>
+  <label class="row" style="gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="awGoogle" style="width:auto" checked> Then search Google for each item it read (same tab)</label>
+  <div class="row" style="gap:6px"><button id="awSearch" style="flex:1">Search keyword + band</button><button id="awGoogleNow" style="flex:1">Google the items it read</button></div>
+  <div id="awProg" class="res" hidden></div>
+  <div class="row" style="gap:6px"><button class="primary" id="awCopy" style="flex:1">Copy all JSON</button><button id="awClear" style="flex:0 0 auto">Clear basket</button></div>
+  <div class="msg ok" id="awStatus"></div>
+  <div class="dim" id="awBasket" style="font-size:12px;border-top:1px solid var(--line);padding-top:10px"></div>
+</div>
+<script src="tools/accwarm-cats.js"></script>
+<script src="popup.js"></script>
+<script src="tools-popup.js"></script>
+<script src="accwarm-popup.js"></script>
+</body>
+</html>

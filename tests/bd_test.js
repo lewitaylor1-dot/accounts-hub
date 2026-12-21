@@ -1,0 +1,45 @@
+const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE settings(user_id INT, discord_url TEXT, sheet_secret TEXT)'); db.exec("INSERT INTO settings VALUES(1,NULL,NULL)");
+let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
+const S = { catalog: async (uid, q) => q.ean === '3165140451659' ? [{ asin: 'B001E4EJ5S', title: 'Bosch POF 1200 AE' }] : [] };
+const D = require('/home/claude/amazon-hub/deals.js')({ db, now: () => new Date().toISOString(), sp: () => S, discordPost: async () => ({ ok: true }) });
+const calls = []; let mode = 'sync';
+global.fetch = async (u, o = {}) => { const W = x => ({ ...x, text: async () => JSON.stringify(await x.json()) }); return W(await F(u, o)); };
+const F = async (u, o = {}) => { const h = new URL(u).hostname; calls.push(u); if (h !== 'api.brightdata.com') return { ok: false, status: 404, json: async () => ({}) };
+  if (o.headers.Authorization !== 'Bearer bdk') return { ok: false, status: 401, json: async () => ({ error: 'bad key' }) };
+  const body = o.body ? JSON.parse(o.body) : {}; const inp = (body.input || [])[0] || {};
+  if (/format=/.test(u)) return { ok: false, status: 400, json: async () => ({ error: 'unknown param format' }) };
+  if (/discover_new/.test(u)) { const k = inp.keyword || '';
+    if (/Bosch/.test(k)) return { ok: true, status: 200, json: async () => [{ title: 'Bosch POF 1200 AE Router', url: 'https://www.google.com/shopping/product/1' }] };
+    if (/Tower/.test(k)) return { ok: true, status: 200, json: async () => [{ title: 'Tower Air Fryer 4L', url: 'https://www.google.com/shopping/product/2' }] };
+    return { ok: true, status: 200, json: async () => [{ title: 'Something else entirely', url: 'https://www.google.com/shopping/product/9' }] }; }
+  if (/\/scrape/.test(u) && inp.url) { if (mode === 'async' && /product\/2/.test(inp.url)) return { ok: true, status: 202, json: async () => ({ snapshot_id: 's1' }) };
+    if (/product\/1/.test(inp.url)) return { ok: true, status: 200, json: async () => [{ title: 'Bosch POF 1200 AE', specifications: { Details: [{ name: 'GTIN', value: '3165140451659' }, { name: 'Weight', value: '3500000000000' }] } }] };
+    return { ok: true, status: 200, json: async () => [{ title: 'Tower', specifications: { Details: [{ name: 'Model', value: 'T17023' }] } }] }; }
+  if (/progress/.test(u)) return { ok: true, json: async () => ({ status: 'ready' }) };
+  if (/snapshot/.test(u)) return { ok: true, json: async () => [{ title: 'Tower', specs: { ean: '5017416000000' } }] };
+  return { ok: false, status: 404, json: async () => ({}) }; };
+db.exec("INSERT OR IGNORE INTO deal_rules(user_id) VALUES(1)");
+const add = (title, src) => db.prepare("INSERT INTO deal_items(user_id,url,title,price,shop_name,seen_at,ean_source) VALUES(1,'https://x.test/p/'||abs(random()),?,40,'Argos',?,?)").run(title, new Date().toISOString(), src);
+(async () => {
+  chk(D.gtinIn({ a: { name: 'Barcode', value: '5012345678900' } }) === '5012345678900', 'gtinIn reads a {name, value} pair');
+  chk(D.gtinIn({ ean: '5012345678901' }) === null, 'gtinIn rejects a bad check digit');
+  chk(D.gtinIn({ weight: '3165140451659' }) === null, 'gtinIn ignores digits not labelled as a barcode');
+  let err = null; try { await D.bdTest(1); } catch (e) { err = e.message; } chk(/key first/.test(err), 'no key → asks for the key');
+  D.argosSet(1, { bdKey: 'bdk' }); chk(D.argosView(1).bdSet === true, 'key saved (bdSet)');
+  add('Bosch POF 1200 AE Router 1200W', 'serpapi-title'); add('Tower Air Fryer 4L Black', 'spapi'); add('Random gadget thing', 'spapi');
+  await D.bdTest(1); for (let i = 0; i < 50 && D.argosView(1).bdTest.running; i++) await new Promise(r => setTimeout(r, 20));
+  const T = D.argosView(1).bdTest; console.log(JSON.stringify(T));
+  chk(T.done === 3 && T.found === 1 && T.matched === 1 && T.items.find(x => /Bosch/.test(x.title)).asin === 'B001E4EJ5S', 'sync: 1 of 3 barcodes, matched B001E4EJ5S');
+  chk(T.items.find(x => /Random/.test(x.title)).page === false, 'weak listing → no page fetch');
+  chk(db.prepare("SELECT COUNT(*) n FROM argos_ean WHERE source='brightdata'").get().n > 0, 'barcode cached for next time');
+  chk(calls.every(u => new URL(u).hostname === 'api.brightdata.com'), 'only api.brightdata.com contacted');
+  const R = db.prepare('SELECT * FROM deal_rules').get(); chk(R.bd_key === 'bdk', 'key stored server-side');
+  add('Gadget A one', 'spapi'); add('Gadget B two', 'spapi'); add('Gadget C three', 'spapi'); add('Gadget D four', 'spapi');
+  const F0 = F; global.fetch = async (u) => ({ ok: false, status: 400, json: async () => ({}), text: async () => 'Invalid input: bad thing' });
+  await D.bdTest(1); for (let i = 0; i < 50 && D.argosView(1).bdTest.running; i++) await new Promise(r => setTimeout(r, 20));
+  const T2 = D.argosView(1).bdTest; chk(T2.done === 3 && /400: Invalid input: bad thing/.test(T2.error), 'repeated 400 → stops after 3 and shows Bright Data\'s text (' + T2.error + ')');
+  global.fetch = async (u, o = {}) => { const x = await F0(u, o); return { ...x, text: async () => JSON.stringify(await x.json()) }; };
+  D.argosSet(1, { bdKey: 'wrong' }); await D.bdTest(1); for (let i = 0; i < 50 && D.argosView(1).bdTest.running; i++) await new Promise(r => setTimeout(r, 20));
+  chk(/refused the key/.test(D.argosView(1).bdTest.error), 'bad key → clear error, stops');
+  console.log(ok ? 'ALL OK' : 'SOME FAILED');
+})();

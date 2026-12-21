@@ -1,0 +1,8 @@
+const { classify } = require('/home/claude/amazon-hub/mail.js'); let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
+const fri = classify({ subject: "We're expecting your LX PANTOS UK LTD parcel", text: "We’re expecting your LX PANTOS UK LTD parcel. We'll be in touch when we have it and it's out for delivery We will send your 1 hour time slot on the day of delivery once your parcel has been loaded on the van, usually by 12:00pm. Remember, your driver will need your delivery PIN 4138 Your parcel: 1597 6576 718 661", fromEmail: 'noreply@dpdlocal.co.uk', fromName: 'LX PANTOS UK LTD' });
+const mon = classify({ subject: 'Your LX PANTOS UK LTD order will be delivered today between 10:15 - 11:15', text: 'We will deliver your LX PANTOS UK LTD parcel TODAY 14th December 2026 between 10:15 - 11:15 Your driver Justin will ask to confirm your delivery pin Your Delivery Pin: 4138 Show my options Your parcel: 1597 6576 718 661 Your DPD Local Driver will be Justin', fromEmail: 'noreply@dpdlocal.co.uk', fromName: 'LX PANTOS UK LTD' });
+chk(fri.kind === 'dispatched' && fri.otp === '4138' && fri.trackNo === '15976576718661', '"We\'re expecting your LX PANTOS UK LTD parcel" → on its way (not delivered), PIN 4138, parcel 15976576718661');
+chk(mon.kind === 'out' && mon.otp === '4138' && mon.trackNo === '15976576718661', 'delivered-today email → out for delivery, PIN 4138, same parcel (so both join one delivery and the PIN alert fires)');
+const sign = classify({ subject: 'Your sign-in code', text: 'Your one-time password is 123456. Your parcel: 1234 5678 9012', fromEmail: 'noreply@dpd.co.uk', fromName: 'DPD' });
+chk(!sign.otp, 'sign-in code emails still never give a code');
+console.log(ok ? 'PASS' : 'FAIL');

@@ -1,0 +1,22 @@
+const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:');
+db.exec("CREATE TABLE settings(user_id INT, discord_url TEXT); CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, is_admin INTEGER); INSERT INTO users VALUES(1,'lewis',1);");
+db.exec("CREATE TABLE sp_creds(user_id INTEGER PRIMARY KEY, seller_id TEXT); INSERT INTO sp_creds VALUES(1,'AMYSELLERID01'); CREATE TABLE sp_sales(user_id INT, mkt TEXT, asin TEXT, units30 INT); CREATE TABLE purchases(user_id INT, items TEXT, order_date TEXT, cancelled INT)");
+for (const [a, u] of [['B0D3X3YKVF', 120], ['B0FDB4Q3NT', 90], ['B07W6JPSYB', 40], ['B000LOW001', 1]]) db.prepare("INSERT INTO sp_sales VALUES(1,'uk',?,?)").run(a, u);
+const d = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+for (const n of [5, 20, 40]) db.prepare("INSERT INTO purchases VALUES(1,?,?,0)").run(JSON.stringify([{ asin: 'B0REPEAT01', qty: 6 }]), d(n));
+const calls = []; const offers = { B0D3X3YKVF: ['AMYSELLERID01', 'A3P5ROKL5A1OLE', 'ASELLERAAA01', 'ASELLERBBB01'], B0FDB4Q3NT: ['ASELLERAAA01', 'A1IUYO4R0VFRP1'], B07W6JPSYB: ['ASELLERAAA01', 'ASELLERCCC01'], B0REPEAT01: ['ASELLERDDD01'] };
+const D = require('/home/claude/amazon-hub/deals.js')({ db, now: () => new Date().toISOString(), sp: () => ({ offerSellers: async (uid, a) => { calls.push(a); return (offers[a] || []).map(s => ({ sellerId: s })); }, fees: async () => ({}) }), discordPost: async () => ({ ok: true }) });
+let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
+const W = D.winners(1); chk(W.join(',') === 'B0D3X3YKVF,B0FDB4Q3NT,B07W6JPSYB,B0REPEAT01', 'winners: best 30-day sellers first, then a product you re-bought on 3+ dates (slow seller left out): ' + W.join(','));
+(async () => {
+  const before = db.prepare('SELECT COUNT(*) n FROM sf_sellers').get().n;
+  const r = await D.sfDiscover(1);
+  const rows = db.prepare("SELECT seller_id, source, on_winners FROM sf_sellers WHERE source='winners' ORDER BY on_winners DESC").all();
+  chk(r.added === 4 && rows.map(x => x.seller_id).join(',') === 'ASELLERAAA01,ASELLERBBB01,ASELLERCCC01,ASELLERDDD01', '4 new storefronts from your best sellers (yours and Amazon left out): ' + rows.map(x => x.seller_id + '×' + x.on_winners).join(', '));
+  chk(db.prepare("SELECT on_winners n, source FROM sf_sellers WHERE seller_id='A1IUYO4R0VFRP1'").get().n === 1 && db.prepare("SELECT source FROM sf_sellers WHERE seller_id='A1IUYO4R0VFRP1'").get().source === null, 'SFBT (already on your list) not added twice, just noted as selling one of your winners');
+  chk(db.prepare('SELECT COUNT(*) n FROM sf_sellers').get().n === before + 4, 'list grew by 4 (' + before + ' → ' + (before + 4) + ')');
+  const due = D.sfDue(1); chk(due[0].sellerId === 'ASELLERAAA01', 'never-looked-at sellers on the most of your winners go first in the lookups');
+  const v = D.sfView(1); chk(v.disc && v.disc.winners === 4 && v.disc.added === 4, 'panel shows: checked 4 top ASINs, 4 storefronts added');
+  const n0 = calls.length; await D.reviewTick(); chk(calls.length === n0, 'not checked again for a week');
+  console.log(ok ? 'PASS' : 'FAIL');
+})();

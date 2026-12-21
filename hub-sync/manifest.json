@@ -1,0 +1,105 @@
+{
+  "manifest_version": 3,
+  "name": "HubAIO",
+  "version": "2.21.14",
+  "description": "Syncs orders, Subscribe & Save, spend and delivery codes to your Accounts Hub, plus the Lewi AIO tools: Prep Extractor, ASIN Inventory Check, Add to Inventory, S&S batch cancel and Acc Warmer.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs",
+    "scripting",
+    "search",
+    "power"
+  ],
+  "host_permissions": [
+    "https://www.amazon.co.uk/*",
+    "https://www.amazon.de/*",
+    "https://www.amazon.fr/*",
+    "https://www.amazon.it/*",
+    "https://www.amazon.es/*",
+    "https://sellercentral.amazon.co.uk/*",
+    "https://hub.taylorcrest.co.uk/*",
+    "https://www.bluelightcard.co.uk/*",
+    "https://www.studentbeans.com/*",
+    "https://www.perksatwork.com/*",
+    "https://www.coupert.com/*",
+    "https://www.vouchercodes.co.uk/*",
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "HubAIO",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png"
+    }
+  },
+  "options_page": "options.html",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.amazon.co.uk/*",
+        "https://www.amazon.de/*",
+        "https://www.amazon.fr/*",
+        "https://www.amazon.it/*",
+        "https://www.amazon.es/*"
+      ],
+      "js": [
+        "tools/nopasskey.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://www.amazon.co.uk/auto-deliveries/*",
+        "https://www.amazon.de/auto-deliveries/*",
+        "https://www.amazon.fr/auto-deliveries/*",
+        "https://www.amazon.it/auto-deliveries/*",
+        "https://www.amazon.es/auto-deliveries/*",
+        "https://www.amazon.co.uk/gp/subscribe-and-save/*",
+        "https://www.amazon.de/gp/subscribe-and-save/*",
+        "https://www.amazon.fr/gp/subscribe-and-save/*",
+        "https://www.amazon.it/gp/subscribe-and-save/*",
+        "https://www.amazon.es/gp/subscribe-and-save/*"
+      ],
+      "js": [
+        "tools/sns.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.amazon.co.uk/gp/bestsellers/*",
+        "https://www.amazon.co.uk/gp/new-releases/*",
+        "https://www.amazon.co.uk/gp/movers-and-shakers/*",
+        "https://www.amazon.co.uk/*/zgbs/*",
+        "https://www.amazon.co.uk/s*",
+        "https://www.amazon.co.uk/dp/*",
+        "https://www.amazon.co.uk/*/dp/*",
+        "https://www.amazon.co.uk/gp/product/*"
+      ],
+      "js": [
+        "tools/accwarm-cats.js",
+        "tools/accwarm.js"
+      ],
+      "css": [
+        "tools/accwarm.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

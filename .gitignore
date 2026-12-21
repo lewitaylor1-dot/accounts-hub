@@ -1,0 +1,5 @@
+amazon-hub/data/
+node_modules/
+*.db
+*.db-*
+.env
