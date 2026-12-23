@@ -726,7 +726,8 @@ async function api(req, res, url) {
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); db.prepare('DELETE FROM sync_tokens WHERE user_id=? AND account_id=?').run(user.id, 'vamon:' + id); db.prepare('DELETE FROM users WHERE id=?').run(id); return send(res, 200, { ok: true }); }
   }
 
-  if (p === '/api/monitors' && m === 'GET') return send(res, 200, { ...mon().view(user.id), me: user.va ? user.vaName : 'you', va: !!user.va, vaRole: user.va ? user.vaRole : null });
+  if (p === '/api/monitors' && m === 'GET') return send(res, 200, { ...mon().view(user.id), me: user.va ? user.vaName : 'you', va: !!user.va, vaRole: user.va ? user.vaRole : null, monHook: user.va ? undefined : oa().monHookSet(user.id) });
+  if (p === '/api/monitors/hook' && (m === 'PUT' || m === 'POST')) { if (user.va) return fail(res, 403, 'Not for VA logins'); const b = await readJson(req); if (m === 'POST') return send(res, 200, await oa().testMonHook(user.id)); const r = oa().setMonHook(user.id, b.url); return r.ok ? send(res, 200, r) : fail(res, 400, r.error); }
   if (p === '/api/monitors/mark' && m === 'POST') { const b = await readJson(req); try { return send(res, 200, { ...mon().mark(user.id, b, user.va ? user.vaName : 'Lewis'), me: user.va ? user.vaName : 'you', va: !!user.va }); } catch (e) { return fail(res, 400, e.message); } }
   if (p === '/api/monitors/connect' && m === 'POST') { // a HubAIO code that can only save watch pages from this list (a VA's own; the owner gets one too, tied to no VA)
     if (!user.va) return fail(res, 400, 'Use your sourcing browser code (HubAIO connections in Settings): it can already save watch pages');

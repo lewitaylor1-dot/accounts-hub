@@ -18,7 +18,7 @@ module.exports = function makeOA({ db, now, metaGet, metaSet, discordPost, retai
 CREATE TABLE IF NOT EXISTS oa_buys(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL, url TEXT NOT NULL, domain TEXT NOT NULL, retailer TEXT, title TEXT, variant TEXT, asin TEXT, qty INTEGER, unit_price REAL, total_paid REAL, unit_cog REAL, methods TEXT, cashback REAL, order_no TEXT, amz_price REAL, fees REAL, max_qty INTEGER, notes TEXT);
 CREATE TABLE IF NOT EXISTS oa_leads(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, url TEXT NOT NULL, domain TEXT NOT NULL, retailer TEXT, title TEXT, variant TEXT, asin TEXT, last_buy_id INTEGER, buy_price REAL, buy_cog REAL, methods TEXT, fees REAL, amz_price REAL, amz_at TEXT, price REAL, buyable TEXT, reason TEXT, max_qty INTEGER, checked_at TEXT, est_cog REAL, profit REAL, roi REAL, profitable INTEGER, pending_confirm TEXT, alerted_at TEXT, alerted_price REAL, paused INTEGER DEFAULT 0, UNIQUE(user_id, url));
 CREATE TABLE IF NOT EXISTS oa_rules(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, domain TEXT NOT NULL, rules TEXT NOT NULL, basket_test INTEGER DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(user_id, domain));`);
-  for (const sql of ['ALTER TABLE oa_buys ADD COLUMN sheet_at TEXT', 'ALTER TABLE oa_leads ADD COLUMN unbought INTEGER DEFAULT 0', 'ALTER TABLE oa_leads ADD COLUMN lead_why TEXT', 'ALTER TABLE oa_leads ADD COLUMN lead_notes TEXT', 'ALTER TABLE oa_leads ADD COLUMN lead_at TEXT', 'ALTER TABLE oa_buys ADD COLUMN cashback_pct REAL', 'ALTER TABLE settings ADD COLUMN oa_hook TEXT', 'ALTER TABLE settings ADD COLUMN oa_hook_main INTEGER DEFAULT 1', 'ALTER TABLE settings ADD COLUMN oa_hook_alerts INTEGER DEFAULT 0', 'ALTER TABLE settings ADD COLUMN oa_hooks TEXT', 'ALTER TABLE settings ADD COLUMN oa_main INTEGER DEFAULT 1', 'ALTER TABLE settings ADD COLUMN oa_post_buys INTEGER DEFAULT 0']) { try { db.exec(sql); } catch (e) { /* already there */ } }
+  for (const sql of ['ALTER TABLE oa_buys ADD COLUMN sheet_at TEXT', 'ALTER TABLE oa_leads ADD COLUMN unbought INTEGER DEFAULT 0', 'ALTER TABLE oa_leads ADD COLUMN lead_why TEXT', 'ALTER TABLE oa_leads ADD COLUMN lead_notes TEXT', 'ALTER TABLE oa_leads ADD COLUMN lead_at TEXT', 'ALTER TABLE oa_buys ADD COLUMN cashback_pct REAL', 'ALTER TABLE settings ADD COLUMN oa_hook TEXT', 'ALTER TABLE settings ADD COLUMN mon_hook TEXT', 'ALTER TABLE settings ADD COLUMN oa_hook_main INTEGER DEFAULT 1', 'ALTER TABLE settings ADD COLUMN oa_hook_alerts INTEGER DEFAULT 0', 'ALTER TABLE settings ADD COLUMN oa_hooks TEXT', 'ALTER TABLE settings ADD COLUMN oa_main INTEGER DEFAULT 1', 'ALTER TABLE settings ADD COLUMN oa_post_buys INTEGER DEFAULT 0']) { try { db.exec(sql); } catch (e) { /* already there */ } }
 
   const num = (v, max = 1e6) => { if (v == null || v === '') return null; const n = +v; return Number.isFinite(n) && n >= 0 && n <= max ? r2(n) : null; }; // nothing sent stays nothing, never £0
   const str = (v, n) => (v == null ? '' : String(v)).trim().slice(0, n);
@@ -157,18 +157,26 @@ CREATE TABLE IF NOT EXISTS oa_rules(user_id INTEGER NOT NULL REFERENCES users(id
     return { ok: true, alert: true };
   }
   async function notify(userId, x, back) {
-    const hooks = oaHooks(userId); if (!hooks.length) return;
+    // a page from the Monitors list goes to its own channel (if set), so these don't get lost among re-buys
+    let mon = null; try { mon = db.prepare('SELECT alert_price, amazon_now FROM mon_items WHERE user_id=? AND url=? AND in_file=1').get(userId, x.url) || null; } catch (e) { }
+    const monHook = mon ? ((db.prepare('SELECT mon_hook FROM settings WHERE user_id=?').get(userId) || {}).mon_hook || null) : null;
+    const hooks = monHook ? [monHook] : oaHooks(userId); if (!hooks.length) return;
     const m = v => '£' + (+v).toFixed(2);
     const L = !!x.unbought; // a lead you never bought: target price, not what you paid
-    const msg = { username: 'Accounts Hub', embeds: [{ title: (x.codeCheck ? 'PRICE HIT · CHECK A CODE · ' : back ? 'BACK IN STOCK · ' : L ? 'LEAD AT YOUR PRICE · ' : 'RE-BUY · ') + x.retailer, url: x.url, color: x.codeCheck || !x.cheaper ? 0xE8B65A : 0x62C99C,
+    const msg = { username: 'Accounts Hub', embeds: [{ title: (x.codeCheck ? 'PRICE HIT · CHECK A CODE · ' : mon ? (back ? 'MONITOR · BACK IN STOCK · ' : 'MONITOR · AT YOUR PRICE · ') : back ? 'BACK IN STOCK · ' : L ? 'LEAD AT YOUR PRICE · ' : 'RE-BUY · ') + x.retailer, url: x.url, color: x.codeCheck || !x.cheaper ? 0xE8B65A : 0x62C99C,
       description: '**' + (x.title || 'Product').slice(0, 150) + '**' + (x.variant ? ' · ' + x.variant : '') + '\n' +
         (x.price != null ? 'Price now **' + m(x.price) + '**' : 'Price not read') + (L ? '' : x.buy_price != null ? ' (you paid ' + m(x.buy_price) + ')' : '') + ' · buyable for delivery' + (x.maxQty ? ' · max ' + x.maxQty + ' per order' : '') + '\n' +
         (x.est != null ? 'COG **' + m(x.est) + '**' : 'Price not read') + (x.used.length ? ' with ' + x.used.join(' + ') : '') + '\n' +
         (x.buy_cog != null ? (L ? 'Your target ' + m(x.buy_cog) + (x.diff == null ? '' : x.diff < 0 ? ' · **' + m(-x.diff) + ' under target**' : x.diff > 0 ? ' · ' + m(x.diff) + ' over target' : ' · at target') : 'Last COG ' + m(x.buy_cog) + (x.diff == null ? '' : x.diff < 0 ? ' · **' + m(-x.diff) + ' cheaper**' : x.diff > 0 ? ' · **' + m(x.diff) + ' more than last time**' : ' · same COG')) : '') + (L && x.lead_why ? '\nNot bought: ' + (LEAD_WHY[x.lead_why] || x.lead_why) + (x.lead_notes ? ' · ' + String(x.lead_notes).slice(0, 120) : '') : '') + (x.amz != null ? ' · selling price ' + m(x.amz) : '') + (x.codeCheck ? '\n🔑 Only works if you can get ' + (x.codeCheck.need.join(' + ') || 'the same code') + ' again: check before buying.' : x.lost.length ? '\n⚠️ Not re-applied (one-off): ' + x.lost.join(', ') : ''),
-      fields: x.asin ? [{ name: 'ASIN', value: '`' + x.asin + '`', inline: true }] : [] }] };
+      fields: x.asin ? [{ name: 'ASIN', value: '`' + x.asin + '`', inline: true }].concat(mon ? [{ name: 'Links', value: '[Amazon](https://www.amazon.co.uk/dp/' + x.asin + ') · [SAS](https://sas.selleramp.com/sas/lookup?SasLookup%5Bsearch_term%5D=' + x.asin + (x.est != null ? '&sas_cost_price=' + (+x.est).toFixed(2) : '') + ') · [Keepa](https://keepa.com/#!product/2-' + x.asin + ')', inline: true }] : []) : [] }] };
     for (const h of hooks) { const r = await discordPost(h, msg); if (r.ok) await discordPost(h, { username: 'Accounts Hub', content: x.url }); }
   }
   // OA alert webhooks: as many channels as you like. Re-buy / back-in-stock alerts go to every one, plus the main channel unless you turned that off.
+  function setMonHook(userId, url) { url = String(url || '').trim(); if (url && !/^https:\/\/(ptb\.|canary\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url)) return { ok: false, error: 'That isn\'t a Discord webhook link (https://discord.com/api/webhooks/…)' };
+    db.prepare('UPDATE settings SET mon_hook=? WHERE user_id=?').run(url || null, userId); return { ok: true, set: !!url }; }
+  const monHookSet = userId => { try { return !!(db.prepare('SELECT mon_hook FROM settings WHERE user_id=?').get(userId) || {}).mon_hook; } catch (e) { return false; } };
+  async function testMonHook(userId) { const h = (db.prepare('SELECT mon_hook FROM settings WHERE user_id=?').get(userId) || {}).mon_hook; if (!h) return { ok: false, error: 'Save a webhook first' };
+    const r = await discordPost(h, { username: 'Accounts Hub', embeds: [{ title: 'MONITOR · test', description: 'Monitors alerts will post here: an item from the Monitors list at or under its alert price and in stock.', color: 0x62C99C }] }); return { ok: !!(r && r.ok), error: r && !r.ok ? (r.error || 'Discord refused it') : undefined }; }
   function extraHooks(userId) { const s = db.prepare('SELECT oa_hooks FROM settings WHERE user_id=?').get(userId) || {}; try { return JSON.parse(s.oa_hooks || '[]').filter(Boolean); } catch (e) { return []; } }
   function oaHooks(userId) {
     const s = db.prepare('SELECT discord_url, oa_main FROM settings WHERE user_id=?').get(userId) || {}; const extra = extraHooks(userId);
@@ -211,5 +219,5 @@ CREATE TABLE IF NOT EXISTS oa_rules(user_id INTEGER NOT NULL REFERENCES users(id
   }
   function deleteBuy(userId, id) { db.prepare('DELETE FROM oa_buys WHERE id=? AND user_id=?').run(Math.trunc(+id), userId); }
   function setBasketTest(userId, domain, on) { saveRules(userId, String(domain), {}, !!on); }
-  return { saveRules, methodLabels: () => Object.fromEntries(Object.entries(METHODS).map(([k, v]) => [k, v.label])), oaHooks, testHook, capture, captureLead, getRules, saveRules, due, check, view, editLead, deleteBuy, setBasketTest, reapply, METHODS };
+  return { setMonHook, monHookSet, testMonHook, saveRules, methodLabels: () => Object.fromEntries(Object.entries(METHODS).map(([k, v]) => [k, v.label])), oaHooks, testHook, capture, captureLead, getRules, saveRules, due, check, view, editLead, deleteBuy, setBasketTest, reapply, METHODS };
 };

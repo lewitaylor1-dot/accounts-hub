@@ -54,7 +54,10 @@
       '<li><a href="/downloads/HubAIO.zip" download>Download HubAIO</a> and unzip it.</li><li>In Chrome open <b>chrome://extensions</b>, turn on <b>Developer mode</b>, press <b>Load unpacked</b> and pick the unzipped folder.</li>' +
       '<li><button type="button" id="mkCode">Get my HubAIO code</button> <span id="codeBox"></span></li><li>Click the HubAIO icon, then <b>Settings</b>, paste the code and save.</li></ol>' +
       '<p class="note">This code only lets HubAIO save pages from this list. Restocks and price drops on them are then posted to Discord by the hub.</p></details>' : '';
-    $('main').innerHTML = conn + tabs + meta + body + log;
+    const hookBox = D.va ? '' : '<details class="card" style="margin-bottom:14px"' + (D.monHook ? '' : ' open') + '><summary style="cursor:pointer;font-weight:600">Discord channel for Monitors alerts ' + (D.monHook ? '<span style="color:#62C99C">· set</span>' : '<span class="err">· not set: alerts go to your OA channel</span>') + '</summary>' +
+      '<p class="note">Items from this list that hit their alert price (and are in stock) post here only, so they don\'t get lost among re-buys.</p><label class="sr" for="mhUrl">Webhook link</label><input id="mhUrl" type="url" autocomplete="off" placeholder="' + (D.monHook ? 'Paste a new link to replace it' : 'https://discord.com/api/webhooks/…') + '" style="width:100%">' +
+      '<div class="acts"><button type="button" class="pri" id="mhSave">Save</button>' + (D.monHook ? '<button type="button" class="ghost" id="mhTest">Send a test</button><button type="button" class="ghost" id="mhOff">Stop using it</button>' : '') + '</div><p class="note" id="mhMsg"></p></details>';
+    $('main').innerHTML = conn + hookBox + tabs + meta + body + log;
   }
   async function load() {
     try { S.data = await api('GET', '/api/monitors'); render(); }
@@ -67,6 +70,9 @@
     if ((t = e.target.closest('[data-problem]'))) { S.problemKey = t.dataset.problem; render(); const n = $('pn'); if (n) n.focus(); return; }
     if (e.target.closest('[data-cancel]')) { S.problemKey = null; render(); return; }
     if (e.target.closest('#mkCode')) { try { const r = await api('POST', '/api/monitors/connect'); const code = 'HUBAIO1:' + btoa(JSON.stringify({ u: location.origin, t: r.token, k: r.key })); $('codeBox').innerHTML = '<code style="word-break:break-all;display:block;margin:6px 0;font-size:12px">' + esc(code) + '</code>'; copy(code, 'Code'); } catch (x) { toast(x.message); } return; }
+    if (e.target.closest('#mhSave') || e.target.closest('#mhOff')) { const off = !!e.target.closest('#mhOff'); const v = off ? '' : $('mhUrl').value.trim(); if (!off && !v) { $('mhMsg').textContent = 'Paste the webhook link first.'; return; }
+      try { await api('PUT', '/api/monitors/hook', { url: v }); await load(); const m = $('mhMsg'); if (m) m.textContent = off ? 'Monitors alerts go to your OA channel again.' : 'Saved. Use "Send a test" to check it.'; } catch (x) { $('mhMsg').textContent = x.message; } return; }
+    if (e.target.closest('#mhTest')) { try { const r = await api('POST', '/api/monitors/hook'); $('mhMsg').textContent = r.ok ? 'Test sent: check the channel.' : (r.error || 'Discord refused it'); } catch (x) { $('mhMsg').textContent = x.message; } return; }
     if (e.target.closest('[data-logout]')) { try { await api('POST', '/api/logout'); } catch (x) { } location.href = '/'; return; }
     if ((t = e.target.closest('[data-act]')) && !S.busy) {
       const body = { key: t.dataset.key, action: t.dataset.act }; if (body.action === 'problem') body.note = ($('pn') || {}).value || '';
