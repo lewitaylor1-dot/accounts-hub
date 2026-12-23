@@ -31,7 +31,7 @@ const ICON = {
   codes: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M9 15.5h.01M12 15.5h.01M15 15.5h.01" stroke-width="2.4"/></svg>',
   accounts: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>'
 };
-const HUB_VERSION = '13.5.91'; const EXT_VERSION = '2.21.14'; // the HubAIO zip this hub hands out
+const HUB_VERSION = '13.5.92'; const EXT_VERSION = '2.21.14'; // the HubAIO zip this hub hands out
 const verLt = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
 const extDl = (cls, label) => '<a class="' + (cls || 'btn small') + '" href="/downloads/HubAIO.zip" download="HubAIO-' + EXT_VERSION + '.zip">' + (label || 'Download HubAIO ' + EXT_VERSION) + '</a>';
 const THEME = { get() { try { return localStorage.getItem('hubTheme') === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }, apply(t) { document.documentElement.dataset.theme = t; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'light' ? '#ffffff' : '#12151c'; }, set(t) { try { localStorage.setItem('hubTheme', t); } catch (e) {} this.apply(t); } };

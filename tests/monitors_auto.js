@@ -19,7 +19,7 @@ chk(v.log.some(x => x.by === 'Hub (auto)' && x.action === 'added'), 'log says it
 // a read that can't find the button -> Problem with a teach note
 T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='No Add to basket button found: teach this retailer', buyable='unknown' WHERE url LIKE '%thing-one'").run(now());
 v = MON.view(1); let one = v.rows.find(r => r.asin === 'B000000001');
-chk(one.state === 'problem' && /Teach this shop && /ryman/i.test(one.note), 'shop not taught -> Problem: ' + (one.note || '').slice(0, 70));
+chk(one.state === 'problem' && /Teach this shop/.test(one.note) && /ryman/i.test(one.note), 'shop not taught -> Problem: ' + (one.note || '').slice(0, 70));
 chk(v.rows.find(r => r.asin === 'B000000002').state === 'added', 'other shop unaffected');
 // taught, next read fine -> back to Added by itself
 T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='Add to basket available, in stock', buyable='yes', price=12 WHERE url LIKE '%thing-one'").run(now());
@@ -30,6 +30,8 @@ v = MON.view(1); chk(/robot check/.test(v.rows.find(r => r.asin === 'B000000002'
 MON.mark(1, { key: v.rows.find(r => r.asin === 'B000000001').key, action: 'problem', note: 'Wrong size on page' }, 'jasmin');
 T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=? WHERE url LIKE '%thing-one'").run(now());
 chk(MON.view(1).rows.find(r => r.asin === 'B000000001').state === 'problem', 'a problem the VA raised stays until someone reopens it');
+MON.mark(1, { key: MON.view(1).rows.find(r => r.asin === 'B000000001').key, action: 'reopen' }, 'you');
+chk(MON.view(1).rows.find(r => r.asin === 'B000000001').state === 'added', '"Fixed" puts it straight back to Added (watch already saved)');
 // alert price moves in the file -> HubAIO target follows; item leaves -> watch paused
 const t2 = WL.items.find(i => i.asin === 'B000000002'); t2.target_cost = 22; WL.items = WL.items.filter(i => i.asin !== 'B000000001'); MON.importFile(1, WL); v = MON.view(1);
 chk(L().find(l => /thing-two/.test(l.url)).buy_cog === 20, 'alert price change -> HubAIO target £20');

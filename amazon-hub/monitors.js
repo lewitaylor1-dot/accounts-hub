@@ -131,7 +131,7 @@ module.exports = ({ db, now, addWatch }) => {
     else if (action === 'updated') db.prepare("UPDATE mon_state SET state='added', alert_set=?, by_name=?, at=? WHERE user_id=? AND key=?").run(it.alert_price, who, t, uid, key);
     else if (action === 'removed') db.prepare("UPDATE mon_state SET state='removed', by_name=?, at=? WHERE user_id=? AND key=?").run(who, t, uid, key);
     else if (action === 'problem') db.prepare('INSERT INTO mon_state(user_id,key,state,by_name,at,note) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,key) DO UPDATE SET state=excluded.state, by_name=excluded.by_name, at=excluded.at, note=excluded.note').run(uid, key, 'problem', who, t, note);
-    else if (action === 'reopen') db.prepare('DELETE FROM mon_state WHERE user_id=? AND key=?').run(uid, key); // back to "To add"
+    else if (action === 'reopen') { db.prepare('DELETE FROM mon_state WHERE user_id=? AND key=?').run(uid, key); try { tick(uid); } catch (e) { } } // fixed: its HubAIO watch is (re)saved, so it goes straight back to Added
     db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, key, action, it.alert_price, who, t, note || null);
     return view(uid);
   }
