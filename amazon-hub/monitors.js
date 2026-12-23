@@ -100,13 +100,20 @@ module.exports = ({ db, now, addWatch }) => {
       const l = L.get(it.url); const st = S.get(it.key); if (!l || !l.checked_at || !st) continue; const shop = it.retailer || l.retailer || l.domain;
       const bad = TEACH.test(l.reason || '') ? 'HubAIO can\'t read ' + shop + ' yet. Press "Teach this shop", then pick the price, the Add to basket button and the stock message and press Save. One teach fixes every ' + shop + ' item.'
         : ROBOT.test(l.reason || '') ? shop + ' showed a robot check, so HubAIO left it. Open the page yourself once; if it keeps happening, tell Lewis.' : null;
-      if (st.state === 'added' && bad) { problem(uid, it.key, bad); n++; }
+      if (st.state === 'added' && bad && l.checked_at > (st.at || '')) { problem(uid, it.key, bad); n++; } // only a read made after it was (re)added counts
       else if (st.state === 'problem' && st.by_name === AUTO && !bad && l.checked_at > st.at && /HubAIO can't read|robot check/.test(st.note || '')) { // read fine since: back to Added by itself
         db.prepare("UPDATE mon_state SET state='added', alert_set=COALESCE(alert_set, ?), added_at=COALESCE(added_at, ?), by_name=?, at=?, note=NULL WHERE user_id=? AND key=?").run(it.alert_price, now(), AUTO, now(), uid, it.key);
         db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, it.key, 'reopen', it.alert_price, AUTO, now(), 'Read fine now: back to Added'); n++; }
     }
     return n;
   }
+  // a shop was just taught (on any one of its pages): every item at that shop waiting on teaching goes back to Added now, and is re-read with the new settings
+  function taught(uid, domain) { let n = 0; const strip = h => String(h || '').replace(/^www\./, '').toLowerCase(); const d = strip(domain);
+    for (const r of db.prepare("SELECT s.key, i.url FROM mon_state s JOIN mon_items i ON i.user_id=s.user_id AND i.key=s.key WHERE s.user_id=? AND s.state='problem' AND s.by_name=? AND s.note LIKE '%Teach this shop%'").all(uid, AUTO)) {
+      let h = ''; try { h = strip(new URL(r.url).hostname); } catch (e) { } if (h !== d) continue;
+      db.prepare("UPDATE mon_state SET state='added', by_name=?, at=?, note=NULL WHERE user_id=? AND key=?").run(AUTO, now(), uid, r.key);
+      db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, r.key, 'reopen', null, AUTO, now(), 'Shop taught: re-checking with the new settings'); n++; }
+    return n; }
   function tick(uid) { let a = 0, b = 0; try { a = autoAdd(uid); } catch (e) { } try { syncOA(uid); } catch (e) { } try { b = autoCheck(uid); } catch (e) { } return { added: a, changed: b }; }
   // the VA saved a watch page in HubAIO: remember who, so the row says so
   function linked(uid, url, by) { const it = db.prepare('SELECT key FROM mon_items WHERE user_id=? AND url=? AND in_file=1').get(uid, String(url || '')); if (!it) return false; syncOA(uid); db.prepare("UPDATE mon_state SET by_name=? WHERE user_id=? AND key=? AND state='added'").run(txt(by, 40), uid, it.key); return true; }
@@ -135,5 +142,5 @@ module.exports = ({ db, now, addWatch }) => {
     db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, key, action, it.alert_price, who, t, note || null);
     return view(uid);
   }
-  return { importFile, addNear, view, mark, syncOA, linked, onList, tick, autoAdd, autoCheck, _stateOf: stateOf };
+  return { importFile, addNear, view, mark, syncOA, linked, onList, tick, taught, autoAdd, autoCheck, _stateOf: stateOf };
 };

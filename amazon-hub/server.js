@@ -599,7 +599,8 @@ async function api(req, res, url) {
       if (!b.rules || typeof b.rules !== 'object') return send(res, 400, { ok: false, error: 'Nothing taught yet' }, cors);
       oa().saveRules(u.id, r.domain, b.rules, b.basketTest);
       const ids = db.prepare('SELECT id FROM oa_leads WHERE user_id=? AND domain=? AND paused=0').all(u.id, r.domain).map(x => x.id); if (ids.length) portal().leadsNow(u.id, ids);
-      return send(res, 200, { ok: true, domain: r.domain, rechecking: ids.length }, cors); }
+      let freed = 0; try { freed = mon().taught(u.id, r.domain); } catch (e) { }
+      return send(res, 200, { ok: true, domain: r.domain, rechecking: ids.length, monitorsFreed: freed }, cors); }
     const b = req._body !== undefined ? req._body : await readJson(req, 512 * 1024); // (a VA's HubAIO body was read once already, for its checks)
     if (p === '/api/oa/capture') { const r = b && b.lead ? oa().captureLead(u.id, b) : oa().capture(u.id, b); if (r.ok) try { portal().addRetailer(u.id, b.url, null, 'oa'); } catch (e) { }
       if (r.ok && b && b.lead) try { mon().linked(u.id, b.url, req._vaName || 'Lewis (HubAIO)'); } catch (e) { } // a watch page from the Monitors list: ticked there automatically

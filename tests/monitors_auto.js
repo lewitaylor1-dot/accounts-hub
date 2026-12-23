@@ -21,6 +21,14 @@ T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='No Add to bas
 v = MON.view(1); let one = v.rows.find(r => r.asin === 'B000000001');
 chk(one.state === 'problem' && /Teach this shop/.test(one.note) && /ryman/i.test(one.note), 'shop not taught -> Problem: ' + (one.note || '').slice(0, 70));
 chk(v.rows.find(r => r.asin === 'B000000002').state === 'added', 'other shop unaffected');
+// a second Ryman item waiting on teaching: teaching the shop on ANY page frees both
+WL.items.push({ asin: 'B000000004', title: 'Thing Four', target_cost: 8, status: 'watching', shops: [{ retailer: 'Ryman', url: 'https://www.ryman.co.uk/thing-four', cost_now: 9 }] }); MON.importFile(1, WL);
+T += 60e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='No Add to basket button found: teach this retailer' WHERE url LIKE '%thing-four'").run(now());
+v = MON.view(1); chk(v.rows.filter(r => r.state === 'problem' && /ryman/i.test(r.note || '')).length === 2, 'two Ryman items waiting on teaching');
+T += 60e3; chk(MON.taught(1, 'www.ryman.co.uk') === 2, 'one teach frees every Ryman item');
+v = MON.view(1); chk(v.rows.filter(r => /thing-(one|four)/.test(r.url) && r.state === 'added').length === 2, 'both back to Added straight away (old failed read ignored)');
+T += 60e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='No Add to basket button found: teach this retailer' WHERE url LIKE '%thing-four'").run(now());
+chk(MON.view(1).rows.find(r => r.asin === 'B000000004').state === 'problem', 'if the re-read still fails, it goes back to Problem');
 // taught, next read fine -> back to Added by itself
 T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='Add to basket available, in stock', buyable='yes', price=12 WHERE url LIKE '%thing-one'").run(now());
 v = MON.view(1); one = v.rows.find(r => r.asin === 'B000000001'); chk(one.state === 'added' && !one.note, 'read fine after teaching -> Added again');
