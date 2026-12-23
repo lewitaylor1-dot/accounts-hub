@@ -10,6 +10,7 @@ const WL = { items: [
   { asin: 'B000000001', title: 'Thing One 500ml', target_cost: 10, shops: [{ retailer: 'Ryman', url: 'https://www.ryman.co.uk/thing-one', cost_now: 12.5, delivery_per_unit: 0, status: 'watching' }] },
   { asin: 'B000000002', title: 'Thing Two', target_cost: 20, shops: [{ retailer: 'Toolstation', url: 'https://www.toolstation.com/thing-two', cost_now: 24, delivery_per_unit: 2, status: 'watching' }] },
   { asin: 'B000000003', title: 'Thing Three', target_cost: 5, status: 'stopped', shops: [{ retailer: 'Ryman', url: 'https://www.ryman.co.uk/thing-three', cost_now: 6, delivery_per_unit: 0 }] }] };
+MON.setCfg(1, { maxDrop: 60 }); // these tests are about adding, not the drop limit
 MON.importFile(1, WL);
 let v = MON.view(1); const L = () => db.prepare('SELECT * FROM oa_leads WHERE user_id=1 ORDER BY url').all();
 chk(L().length === 2, 'two watching items saved as HubAIO watches, the stopped one not (' + L().length + ')');

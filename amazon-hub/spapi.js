@@ -97,6 +97,14 @@ CREATE TABLE IF NOT EXISTS sp_uploads(id INTEGER PRIMARY KEY, user_id INTEGER NO
       return { ok: r.ok, status: r.status, j, err: (j.errors && j.errors[0] && (j.errors[0].message || j.errors[0].code)) || (r.ok ? '' : 'HTTP ' + r.status) };
     }
   }
+  // Can you sell this ASIN new in the UK? Amazon's own answer (Listings Restrictions API): APPROVAL_REQUIRED = gated, NOT_ELIGIBLE = can't sell
+  async function restricted(uid, asin) {
+    const c = creds(uid); if (!ready(c)) return null; asin = String(asin || '').toUpperCase(); if (!/^[A-Z0-9]{10}$/.test(asin)) return null;
+    const r = await call(uid, 'GET', '/listings/2021-08-01/restrictions?asin=' + asin + '&sellerId=' + encodeURIComponent(c.seller_id) + '&marketplaceIds=' + MKT.uk.id + '&conditionType=new_new');
+    if (!r.ok) return { error: r.err };
+    const rs = (r.j.restrictions || []).flatMap(x => x.reasons || [{}]); if (!rs.length) return { gated: false };
+    const code = (rs[0] && rs[0].reasonCode) || 'RESTRICTED'; return { gated: true, code, why: String((rs[0] && rs[0].message) || code).replace(/<[^>]*>/g, '').slice(0, 160) };
+  }
   const must = (r, what) => { if (!r.ok) throw new Error(what + ': ' + r.err); return r.j; };
 
   async function test(uid) {
@@ -608,5 +616,5 @@ CREATE TABLE IF NOT EXISTS sp_uploads(id INTEGER PRIMARY KEY, user_id INTEGER NO
     return { mkt, at: c.last_ok, items: out };
   }
 
-  return { offerSellers, syncRemovals, postRemovals, sheetRemovals, catalog, offerCount, syncInbound, inboundStatus, setOnInbound: f => { onInbound = f; }, nameDay, fees, skuMap, inspect, refix, DG, saveCreds, forget, test, sync: syncLater, syncNow: sync, tick, view, needs, setPrice, skip, buyBox, offers, stockMap, MKT };
+  return { restricted, offerSellers, syncRemovals, postRemovals, sheetRemovals, catalog, offerCount, syncInbound, inboundStatus, setOnInbound: f => { onInbound = f; }, nameDay, fees, skuMap, inspect, refix, DG, saveCreds, forget, test, sync: syncLater, syncNow: sync, tick, view, needs, setPrice, skip, buyBox, offers, stockMap, MKT };
 };

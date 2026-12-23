@@ -6,6 +6,7 @@ const now = () => new Date().toISOString(); const posts = []; const meta = {};
 const retailerOf = u => { try { const h = new URL(u).hostname.replace(/^www\./, ''); return { domain: h, name: h.split('.')[0] }; } catch (e) { return null; } };
 const OA = require('/home/claude/amazon-hub/oa.js')({ db, now, metaGet: k => meta[k], metaSet: (k, v) => { meta[k] = v; }, discordPost: async (u, b) => { posts.push({ u, b }); return { ok: true }; }, retailerOf });
 const MON = require('/home/claude/amazon-hub/monitors.js')({ db, now, addWatch: (u, b) => OA.captureLead(u, b) });
+MON.setCfg(1, { maxDrop: 60 });
 MON.importFile(1, { items: [{ asin: 'B000000001', title: 'Thing One', target_cost: 10, status: 'watching', shops: [{ retailer: 'Ryman', url: 'https://www.ryman.co.uk/thing-one', cost_now: 12 }] }] });
 OA.captureLead(1, { url: 'https://www.toolstation.com/other', title: 'Other lead', target: 20, why: 'price' });
 const id = u => db.prepare('SELECT id FROM oa_leads WHERE url=?').get(u).id;

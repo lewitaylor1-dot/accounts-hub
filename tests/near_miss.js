@@ -2,7 +2,7 @@
 const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE settings(user_id INT, discord_url TEXT, sheet_secret TEXT); CREATE TABLE users(id INTEGER PRIMARY KEY); INSERT INTO users VALUES(1)');
 let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
 global.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '', headers: { get: () => null } });
-const now = () => new Date().toISOString(); const MON = require('/home/claude/amazon-hub/monitors.js')({ db, now });
+const now = () => new Date().toISOString(); const MON = require('/home/claude/amazon-hub/monitors.js')({ db, now }); MON.setCfg(1, { maxDrop: 60 });
 const D = require('/home/claude/amazon-hub/deals.js')({ db, now, sp: () => ({}), discordPost: async () => ({ ok: true }), onNearMiss: (u, n) => MON.addNear(u, n) });
 D.rules(1); db.exec("UPDATE deal_rules SET min_profit=1, min_roi=15, min_drops=10, vat_reg=1 WHERE user_id=1");
 const R = D.rules(1);

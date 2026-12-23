@@ -11,6 +11,7 @@ global.fetch = async (u, o) => { u = String(u);
   return { ok: true, status: 200, json: async () => ({}), text: async () => '', headers: { get: () => null } }; };
 const now = () => new Date().toISOString();
 const MON = require('/home/claude/amazon-hub/monitors.js')({ db, now });
+MON.setCfg(1, { maxDrop: 60 }); // these tests are about the list, not the drop limit
 const D = require('/home/claude/amazon-hub/deals.js')({ db, now, sp: () => ({}), discordPost: async () => ({ ok: true }), onWatchlist: (u, j) => MON.importFile(u, j) });
 D.rules(1); db.exec("UPDATE deal_rules SET gh_repo='lewitaylor1-dot/oa-leads', gh_token='test-token-not-real', owned_day='" + new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date()) + "' WHERE user_id=1");
 const byAsin = (v, a) => v.rows.filter(r => r.asin === a);

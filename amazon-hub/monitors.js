@@ -1,11 +1,30 @@
 // Monitors: which shop pages the VA should add to the price monitor, from watchlist.json in the oa-leads repo (read only, every 30 minutes with leads.json).
 // One row per product and shop (key = asin|shop url). The VA's progress is kept here, in the hub: state, alert price set, Amazon price then, who, when, note.
 'use strict';
-module.exports = ({ db, now, addWatch }) => {
+module.exports = ({ db, now, addWatch, gateOf }) => {
   db.exec(`CREATE TABLE IF NOT EXISTS mon_items(user_id INTEGER NOT NULL, key TEXT NOT NULL, asin TEXT, title TEXT, retailer TEXT, url TEXT, page_price REAL, alert_price REAL, amazon_now REAL, file_status TEXT, in_file INTEGER DEFAULT 1, seen_at TEXT, PRIMARY KEY(user_id, key));
     CREATE TABLE IF NOT EXISTS mon_state(user_id INTEGER NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, alert_set REAL, amazon_at_add REAL, added_at TEXT, by_name TEXT, at TEXT, note TEXT, PRIMARY KEY(user_id, key));
     CREATE TABLE IF NOT EXISTS mon_log(id INTEGER PRIMARY KEY, user_id INTEGER, key TEXT, action TEXT, alert REAL, by_name TEXT, at TEXT, note TEXT);`);
   for (const q of ["ALTER TABLE mon_items ADD COLUMN src TEXT DEFAULT 'file'", 'ALTER TABLE mon_items ADD COLUMN why TEXT']) { try { db.exec(q); } catch (e) { } }
+  // not monitored: gated for you (Amazon's answer, re-asked weekly) or the price would have to fall too far to hit the alert
+  for (const q of ['ALTER TABLE mon_items ADD COLUMN skip TEXT', 'CREATE TABLE IF NOT EXISTS mon_gate(user_id INTEGER NOT NULL, asin TEXT NOT NULL, gated INTEGER, why TEXT, at TEXT, PRIMARY KEY(user_id, asin))',
+    'CREATE TABLE IF NOT EXISTS mon_cfg(user_id INTEGER PRIMARY KEY, max_drop REAL DEFAULT 10, skip_gated INTEGER DEFAULT 1)']) { try { db.exec(q); } catch (e) { } }
+  const cfg = uid => { const c = db.prepare('SELECT max_drop, skip_gated FROM mon_cfg WHERE user_id=?').get(uid) || {}; return { maxDrop: c.max_drop ?? 10, skipGated: c.skip_gated !== 0 }; };
+  function setCfg(uid, b) { const c = cfg(uid); const md = b.maxDrop == null || b.maxDrop === '' ? c.maxDrop : Number(b.maxDrop); if (!(md >= 1 && md <= 60)) throw new Error('Max price drop should be 1–60%');
+    const sg = b.skipGated == null ? c.skipGated : !!b.skipGated;
+    db.prepare('INSERT INTO mon_cfg(user_id,max_drop,skip_gated) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET max_drop=excluded.max_drop, skip_gated=excluded.skip_gated').run(uid, md, sg ? 1 : 0); tick(uid); return cfg(uid); }
+  function applySkip(uid) { const c = cfg(uid); const G = new Map(db.prepare('SELECT asin, gated, why FROM mon_gate WHERE user_id=?').all(uid).map(g => [g.asin, g]));
+    for (const it of db.prepare('SELECT key, asin, page_price, alert_price, skip FROM mon_items WHERE user_id=? AND in_file=1').all(uid)) {
+      const g = G.get(it.asin); let k = null;
+      if (c.skipGated && g && g.gated) k = 'Gated for you' + (g.why ? ': ' + g.why : '');
+      else if (it.page_price > 0 && it.alert_price > 0 && it.alert_price < it.page_price * (1 - c.maxDrop / 100)) k = 'Needs a ' + Math.round((1 - it.alert_price / it.page_price) * 100) + '% price drop (your limit is ' + c.maxDrop + '%)';
+      if ((k || null) !== (it.skip || null)) db.prepare('UPDATE mon_items SET skip=? WHERE user_id=? AND key=?').run(k, uid, it.key); } }
+  // ask Amazon about ASINs not asked yet (or a week ago): a few per pass, so it never floods SP-API
+  async function gatePass(uid, max = 20) { if (!gateOf) return 0; let n = 0; const old = new Date(Date.parse(now()) - 7 * 864e5).toISOString();
+    for (const r of db.prepare("SELECT DISTINCT i.asin FROM mon_items i LEFT JOIN mon_gate g ON g.user_id=i.user_id AND g.asin=i.asin WHERE i.user_id=? AND i.in_file=1 AND i.asin IS NOT NULL AND (g.at IS NULL OR g.at < ?) LIMIT ?").all(uid, old, max)) {
+      let x = null; try { x = await gateOf(uid, r.asin); } catch (e) { x = null; } if (!x || x.error) continue;
+      db.prepare('INSERT INTO mon_gate(user_id,asin,gated,why,at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,asin) DO UPDATE SET gated=excluded.gated, why=excluded.why, at=excluded.at').run(uid, r.asin, x.gated ? 1 : 0, x.why || null, now()); n++; }
+    if (n) tick(uid); return n; }
   const r2 = n => n == null || !isFinite(+n) ? null : Math.round(+n * 100) / 100;
   const cleanUrl = u => { try { const x = new URL(String(u)); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : null; } catch (e) { return null; } };
   const txt = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f]/g, ' ').slice(0, n);
@@ -42,9 +61,9 @@ module.exports = ({ db, now, addWatch }) => {
   }
   function expireNear(uid) { db.prepare("UPDATE mon_items SET in_file=0 WHERE user_id=? AND src='hub' AND in_file=1 AND seen_at < ?").run(uid, new Date(Date.now() - 14 * 864e5).toISOString()); }
   function stateOf(it, st) {
-    const live = it.in_file && it.file_status === 'watching';
+    const live = it.in_file && it.file_status === 'watching' && !it.skip;
     if (!st || st.state === 'removed') return live ? 'add' : null; // never added (or removed) and gone/stopped: not on the list. Removed and back: to add again
-    if (st.state === 'problem') return it.in_file ? 'problem' : null;
+    if (st.state === 'problem') return it.in_file && !it.skip ? 'problem' : null;
     // added
     if (!live) return 'remove';
     if (it.alert_price != null && st.alert_set != null && Math.abs(it.alert_price - st.alert_set) >= 0.01 - 1e-9) return 'change';
@@ -72,7 +91,8 @@ module.exports = ({ db, now, addWatch }) => {
       if (state === 'add') { if (l.paused) db.prepare('UPDATE oa_leads SET paused=0 WHERE id=?').run(l.id); /* back on the watchlist: watch it again */ db.prepare('INSERT INTO mon_state(user_id,key,state,alert_set,amazon_at_add,added_at,by_name,at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,key) DO UPDATE SET state=excluded.state, alert_set=excluded.alert_set, amazon_at_add=excluded.amazon_at_add, added_at=excluded.added_at, by_name=excluded.by_name, at=excluded.at, note=NULL').run(uid, it.key, 'added', it.alert_price, it.amazon_now, t, st && st.by_name && st.state === 'linking' ? st.by_name : 'HubAIO', t); log(it.key, 'added', it.alert_price, 'saved in HubAIO'); n++; }
       if ((state === 'added' || state === 'change' || state === 'add' || state === 'problem') && it.alert_price != null && Math.abs((l.buy_cog ?? -1) - it.alert_price) >= 0.005) { db.prepare('UPDATE oa_leads SET buy_cog=? WHERE id=?').run(it.alert_price, l.id); if (state !== 'add') log(it.key, 'updated', it.alert_price, 'HubAIO target set to the alert price'); n++; }
       if ((state === 'added' || state === 'change') && st && Math.abs((st.alert_set ?? -1) - it.alert_price) >= 0.005) db.prepare("UPDATE mon_state SET state='added', alert_set=?, at=? WHERE user_id=? AND key=?").run(it.alert_price, t, uid, it.key);
-      if (state === 'remove' && !l.paused) { db.prepare('UPDATE oa_leads SET paused=1 WHERE id=?').run(l.id); db.prepare("UPDATE mon_state SET state='removed', by_name=?, at=? WHERE user_id=? AND key=?").run('HubAIO (auto)', t, uid, it.key); log(it.key, 'removed', it.alert_price, 'HubAIO watch paused'); n++; }
+      if (it.skip && state === null && !l.paused) { db.prepare('UPDATE oa_leads SET paused=1 WHERE id=?').run(l.id); log(it.key, 'removed', it.alert_price, 'Not monitored: ' + it.skip); n++; continue; }
+      if (state === 'remove' && !l.paused) { db.prepare('UPDATE oa_leads SET paused=1 WHERE id=?').run(l.id); db.prepare("UPDATE mon_state SET state='removed', by_name=?, at=? WHERE user_id=? AND key=?").run('HubAIO (auto)', t, uid, it.key); log(it.key, 'removed', it.alert_price, it.skip ? 'Not monitored: ' + it.skip : 'HubAIO watch paused'); n++; }
     }
     return n;
   }
@@ -114,7 +134,7 @@ module.exports = ({ db, now, addWatch }) => {
       db.prepare("UPDATE mon_state SET state='added', by_name=?, at=?, note=NULL WHERE user_id=? AND key=?").run(AUTO, now(), uid, r.key);
       db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, r.key, 'reopen', null, AUTO, now(), 'Shop taught: re-checking with the new settings'); n++; }
     return n; }
-  function tick(uid) { let a = 0, b = 0; try { a = autoAdd(uid); } catch (e) { } try { syncOA(uid); } catch (e) { } try { b = autoCheck(uid); } catch (e) { } return { added: a, changed: b }; }
+  function tick(uid) { try { applySkip(uid); } catch (e) { } let a = 0, b = 0; try { a = autoAdd(uid); } catch (e) { } try { syncOA(uid); } catch (e) { } try { b = autoCheck(uid); } catch (e) { } return { added: a, changed: b }; }
   // the VA saved a watch page in HubAIO: remember who, so the row says so
   function linked(uid, url, by) { const it = db.prepare('SELECT key FROM mon_items WHERE user_id=? AND url=? AND in_file=1').get(uid, String(url || '')); if (!it) return false; syncOA(uid); db.prepare("UPDATE mon_state SET by_name=? WHERE user_id=? AND key=? AND state='added'").run(txt(by, 40), uid, it.key); return true; }
   const onList = (uid, url) => !!db.prepare("SELECT 1 FROM mon_items WHERE user_id=? AND url=? AND in_file=1 AND file_status='watching'").get(uid, String(url || ''));
@@ -122,7 +142,8 @@ module.exports = ({ db, now, addWatch }) => {
     expireNear(uid); tick(uid);
     const R = rows(uid); const c = s => R.filter(r => s.includes(r.state)).length;
     let src = {}; try { src = db.prepare('SELECT wl_at, wl_error FROM deal_rules WHERE user_id=?').get(uid) || {}; } catch (e) { }
-    return { rows: R, counts: { todo: c(['add', 'change', 'remove']), added: c(['added']), problem: c(['problem']) }, importedAt: src.wl_at || null, error: src.wl_error || null,
+    const skipped = db.prepare('SELECT key, asin, title, retailer, url, page_price AS pagePrice, alert_price AS alertPrice, skip FROM mon_items WHERE user_id=? AND in_file=1 AND skip IS NOT NULL ORDER BY skip, title').all(uid);
+    return { rows: R, skipped, cfg: cfg(uid), counts: { todo: c(['add', 'change', 'remove']), added: c(['added']), problem: c(['problem']), skipped: skipped.length }, importedAt: src.wl_at || null, error: src.wl_error || null,
       log: db.prepare('SELECT key, action, alert, by_name AS by, at, note FROM mon_log WHERE user_id=? ORDER BY id DESC LIMIT 50').all(uid) };
   }
   // the VA (or Lewis) ticks a row
@@ -142,5 +163,5 @@ module.exports = ({ db, now, addWatch }) => {
     db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, key, action, it.alert_price, who, t, note || null);
     return view(uid);
   }
-  return { importFile, addNear, view, mark, syncOA, linked, onList, tick, taught, autoAdd, autoCheck, _stateOf: stateOf };
+  return { importFile, addNear, view, mark, syncOA, linked, onList, tick, taught, gatePass, setCfg, cfg, autoAdd, autoCheck, _stateOf: stateOf };
 };

@@ -22,6 +22,7 @@ setInterval(() => { try { if (db.prepare("SELECT 1 FROM sqlite_master WHERE name
 let SECU_ = null; const SECU = () => SECU_ || (SECU_ = require('./secure.js')({ dataDir: CFG.dataDir })); // encrypted keys, safe outbound addresses, backup encryption
 let SW_ = null; const sw = () => SW_ || (sp(), SW_ = require('./stockwatch.js')({ db, now, discordPost, buyBox: (u, m, a) => sp().buyBox(u, m, a), cogOf: u => COG.cogMap(db, u, eurOf(u)) })); // Shipments tab + stock alerts (from the SP-API sync)
 setInterval(() => { if (SW_ || db.prepare('SELECT 1 FROM sqlite_master WHERE name=\'sp_creds\'').get()) sw().tick().catch(e => console.error('stockwatch', e.message)); }, 10 * 60e3).unref();
+setInterval(async () => { try { if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='mon_items'").get()) return; for (const r of db.prepare('SELECT DISTINCT user_id FROM mon_items WHERE in_file=1').all()) await mon().gatePass(r.user_id).catch(e => console.error('monitors gating', e.message)); } catch (e) { } }, 10 * 60e3).unref(); // gated check for Monitors items, 20 ASINs a pass
 let TRK_ = null; const tracking = () => TRK_ || (sell(), TRK_ = require('./tracking.js')({ db, now })); /* sell() first: it owns the sell_actions table */ // Tracking tab: parcels per order, read by HubAIO through the sell_actions queue
 let DEALS = null; const deals = () => DEALS || (DEALS = require('./deals.js')({ db, now, sp, discordPost, secure: SECU(), onWatchlist: (u, j) => mon().importFile(u, j), onNearMiss: (u, n) => mon().addNear(u, n) }));
 let OA = null; const oa = () => OA || (OA = require('./oa.js')({ db, now, metaGet, metaSet, discordPost, retailerOf: u => portal().retailerOf(u) }));
@@ -139,7 +140,7 @@ const VA_MON_PAGES = new Set(['/monitors', '/monitors.js', '/styles.css', '/icon
 const vaAllowed = (u, m, p) => u.vaRole === 'monitors' ? VA_MON_API.has(m + ' ' + p) : u.vaRole === 'both' ? VA_MON_API.has(m + ' ' + p) || VA_OK.has(m + ' ' + p) : VA_OK.has(m + ' ' + p);
 // Jasmine's login (made before roles): Deals found and Monitors, as asked
 try { db.prepare("UPDATE users SET va_role='both' WHERE owner_id IS NOT NULL AND va_role IS NULL AND lower(username) LIKE 'jasmin%'").run(); } catch (e) { }
-let MON_ = null; const mon = () => MON_ || (MON_ = require('./monitors.js')({ db, now, addWatch: (u, b) => oa().captureLead(u, b) }));
+let MON_ = null; const mon = () => MON_ || (MON_ = require('./monitors.js')({ db, now, addWatch: (u, b) => oa().captureLead(u, b), gateOf: (u, asin) => sp().restricted(u, asin) }));
 setInterval(() => db.prepare('DELETE FROM sessions WHERE expires_at<?').run(Date.now()), 3600e3).unref();
 
 // ---------- helpers ----------
@@ -728,6 +729,7 @@ async function api(req, res, url) {
   }
 
   if (p === '/api/monitors' && m === 'GET') return send(res, 200, { ...mon().view(user.id), me: user.va ? user.vaName : 'you', va: !!user.va, vaRole: user.va ? user.vaRole : null, monHook: user.va ? undefined : oa().monHookSet(user.id) });
+  if (p === '/api/monitors/settings' && m === 'PUT') { if (user.va) return fail(res, 403, 'Not for VA logins'); const b = await readJson(req); try { return send(res, 200, mon().setCfg(user.id, b || {})); } catch (e) { return fail(res, 400, e.message); } }
   if (p === '/api/monitors/hook' && (m === 'PUT' || m === 'POST')) { if (user.va) return fail(res, 403, 'Not for VA logins'); const b = await readJson(req); if (m === 'POST') return send(res, 200, await oa().testMonHook(user.id)); const r = oa().setMonHook(user.id, b.url); return r.ok ? send(res, 200, r) : fail(res, 400, r.error); }
   if (p === '/api/monitors/mark' && m === 'POST') { const b = await readJson(req); try { return send(res, 200, { ...mon().mark(user.id, b, user.va ? user.vaName : 'Lewis'), me: user.va ? user.vaName : 'you', va: !!user.va }); } catch (e) { return fail(res, 400, e.message); } }
   if (p === '/api/monitors/connect' && m === 'POST') { // a HubAIO code that can only save watch pages from this list (a VA's own; the owner gets one too, tied to no VA)

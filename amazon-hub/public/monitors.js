@@ -58,7 +58,12 @@
     const hookBox = D.va ? '' : '<details class="card" style="margin-bottom:14px"' + (D.monHook ? '' : ' open') + '><summary style="cursor:pointer;font-weight:600">Discord channel for Monitors alerts ' + (D.monHook ? '<span style="color:#62C99C">· set</span>' : '<span class="err">· not set: alerts go to your OA channel</span>') + '</summary>' +
       '<p class="note">Items from this list that hit their alert price (and are in stock) post here only, so they don\'t get lost among re-buys.</p><label class="sr" for="mhUrl">Webhook link</label><input id="mhUrl" type="url" autocomplete="off" placeholder="' + (D.monHook ? 'Paste a new link to replace it' : 'https://discord.com/api/webhooks/…') + '" style="width:100%">' +
       '<div class="acts"><button type="button" class="pri" id="mhSave">Save</button>' + (D.monHook ? '<button type="button" class="ghost" id="mhTest">Send a test</button><button type="button" class="ghost" id="mhOff">Stop using it</button>' : '') + '</div><p class="note" id="mhMsg"></p></details>';
-    $('main').innerHTML = conn + hookBox + tabs + meta + body + log;
+    const C = D.cfg || { maxDrop: 10, skipGated: true }; const SK = D.skipped || [];
+    const skipBox = '<details class="card" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:600">Not monitored (' + SK.length + ')' + (D.va ? '' : ' · settings') + '</summary>' +
+      (D.va ? '' : '<div class="acts" style="flex-wrap:wrap;align-items:center"><label for="mdPct">Only monitor if the price needs to drop by no more than</label> <input id="mdPct" type="number" min="1" max="60" step="1" value="' + esc(String(C.maxDrop)) + '" style="width:70px">%' +
+        ' <label style="margin-left:10px"><input type="checkbox" id="sgOn"' + (C.skipGated ? ' checked' : '') + '> Skip items you\'re gated on</label> <button type="button" class="pri" id="cfgSave">Save</button> <span class="note" id="cfgMsg"></span></div>') +
+      (SK.length ? '<ul style="margin:8px 0 0;padding-left:18px;line-height:1.6">' + SK.slice(0, 200).map(x => '<li>' + esc(x.title || x.asin) + ' · ' + esc(x.retailer || '') + (x.pagePrice != null ? ' · £' + (+x.pagePrice).toFixed(2) + ' → alert £' + (+x.alertPrice).toFixed(2) : '') + ' · <span class="note">' + esc(x.skip) + '</span></li>').join('') + '</ul>' : '<p class="note">Nothing skipped right now.</p>') + '</details>';
+    $('main').innerHTML = conn + hookBox + skipBox + tabs + meta + body + log;
   }
   async function load() {
     try { S.data = await api('GET', '/api/monitors'); render(); }
@@ -73,6 +78,7 @@
     if (e.target.closest('#mkCode')) { try { const r = await api('POST', '/api/monitors/connect'); const code = 'HUBAIO1:' + btoa(JSON.stringify({ u: location.origin, t: r.token, k: r.key })); $('codeBox').innerHTML = '<code style="word-break:break-all;display:block;margin:6px 0;font-size:12px">' + esc(code) + '</code>'; copy(code, 'Code'); } catch (x) { toast(x.message); } return; }
     if (e.target.closest('#mhSave') || e.target.closest('#mhOff')) { const off = !!e.target.closest('#mhOff'); const v = off ? '' : $('mhUrl').value.trim(); if (!off && !v) { $('mhMsg').textContent = 'Paste the webhook link first.'; return; }
       try { await api('PUT', '/api/monitors/hook', { url: v }); await load(); const m = $('mhMsg'); if (m) m.textContent = off ? 'Monitors alerts go to your OA channel again.' : 'Saved. Use "Send a test" to check it.'; } catch (x) { $('mhMsg').textContent = x.message; } return; }
+    if (e.target.closest('#cfgSave')) { try { const r = await api('PUT', '/api/monitors/settings', { maxDrop: $('mdPct').value, skipGated: $('sgOn').checked }); await load(); const m = $('cfgMsg'); if (m) m.textContent = 'Saved: up to ' + r.maxDrop + '% drop' + (r.skipGated ? ', gated items skipped' : '') + '.'; } catch (x) { $('cfgMsg').textContent = x.message; } return; }
     if (e.target.closest('#mhTest')) { try { const r = await api('POST', '/api/monitors/hook'); $('mhMsg').textContent = r.ok ? 'Test sent: check the channel.' : (r.error || 'Discord refused it'); } catch (x) { $('mhMsg').textContent = x.message; } return; }
     if (e.target.closest('[data-logout]')) { try { await api('POST', '/api/logout'); } catch (x) { } location.href = '/'; return; }
     if ((t = e.target.closest('[data-act]')) && !S.busy) {
