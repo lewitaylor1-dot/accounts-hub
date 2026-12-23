@@ -26,6 +26,7 @@
     if (r.state === 'change') b.push('<button type="button" class="pri" data-act="updated" data-key="' + k + '">Mark as updated</button>');
     if (r.state === 'remove') b.push('<button type="button" class="pri" data-act="removed" data-key="' + k + '">Mark as removed</button>');
     if (r.state !== 'problem') b.push('<button type="button" class="ghost" data-problem="' + k + '">Problem</button>');
+    if (r.state === 'problem' && /Teach this shop|robot check/.test(r.note || '')) b.push('<a class="btn pri" href="' + esc(String(r.url).split('#')[0] + '#hubaio-teach') + '" target="_blank" rel="noopener" title="Opens the page with HubAIO\'s Teach panel already open">Teach this shop</a>');
     if (r.state === 'problem' && !va) b.push('<button type="button" class="ghost" data-act="reopen" data-key="' + k + '">Fixed: back to To add</button>');
     const how = r.state === 'add' && va ? 'Open the shop link in your HubAIO Chrome, press <b>Log lead (not bought)</b>, check it\'s the right product and set <b>Buy if one costs £ or less</b> to the alert price below. It ticks itself here once saved.' : r.state === 'change' ? 'Change the alert in the monitor to <b>' + gbp(r.alertPrice) + '</b> (was ' + gbp(r.alertSet) + ').' : r.state === 'remove' ? 'Take this page off the monitor: it is no longer being watched.' : r.state === 'add' ? 'Add this page to the monitor with the alert below.' : '';
     return '<article class="card" aria-label="' + esc(r.title) + '"><div class="top"><div><div class="title">' + esc(r.title) + '</div>' +

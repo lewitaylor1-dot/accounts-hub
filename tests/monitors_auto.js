@@ -19,7 +19,7 @@ chk(v.log.some(x => x.by === 'Hub (auto)' && x.action === 'added'), 'log says it
 // a read that can't find the button -> Problem with a teach note
 T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='No Add to basket button found: teach this retailer', buyable='unknown' WHERE url LIKE '%thing-one'").run(now());
 v = MON.view(1); let one = v.rows.find(r => r.asin === 'B000000001');
-chk(one.state === 'problem' && /Teach this shop/.test(one.note) && /ryman/i.test(one.note), 'shop not taught -> Problem: ' + (one.note || '').slice(0, 70));
+chk(one.state === 'problem' && /Teach this shop && /ryman/i.test(one.note), 'shop not taught -> Problem: ' + (one.note || '').slice(0, 70));
 chk(v.rows.find(r => r.asin === 'B000000002').state === 'added', 'other shop unaffected');
 // taught, next read fine -> back to Added by itself
 T += 3600e3; db.prepare("UPDATE oa_leads SET checked_at=?, reason='Add to basket available, in stock', buyable='yes', price=12 WHERE url LIKE '%thing-one'").run(now());

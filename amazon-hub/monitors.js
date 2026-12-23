@@ -98,7 +98,7 @@ module.exports = ({ db, now, addWatch }) => {
     const S = new Map(db.prepare('SELECT * FROM mon_state WHERE user_id=?').all(uid).map(r => [r.key, r])); let n = 0;
     for (const it of db.prepare('SELECT * FROM mon_items WHERE user_id=? AND in_file=1').all(uid)) {
       const l = L.get(it.url); const st = S.get(it.key); if (!l || !l.checked_at || !st) continue; const shop = it.retailer || l.retailer || l.domain;
-      const bad = TEACH.test(l.reason || '') ? 'HubAIO can\'t read ' + shop + ' yet. Open this page, then in HubAIO open "Something wrong? Teach this shop" and pick the price, the Add to basket button and the stock message. One teach fixes every ' + shop + ' item.'
+      const bad = TEACH.test(l.reason || '') ? 'HubAIO can\'t read ' + shop + ' yet. Press "Teach this shop", then pick the price, the Add to basket button and the stock message and press Save. One teach fixes every ' + shop + ' item.'
         : ROBOT.test(l.reason || '') ? shop + ' showed a robot check, so HubAIO left it. Open the page yourself once; if it keeps happening, tell Lewis.' : null;
       if (st.state === 'added' && bad) { problem(uid, it.key, bad); n++; }
       else if (st.state === 'problem' && st.by_name === AUTO && !bad && l.checked_at > st.at && /HubAIO can't read|robot check/.test(st.note || '')) { // read fine since: back to Added by itself
