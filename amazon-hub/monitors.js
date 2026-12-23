@@ -1,7 +1,7 @@
 // Monitors: which shop pages the VA should add to the price monitor, from watchlist.json in the oa-leads repo (read only, every 30 minutes with leads.json).
 // One row per product and shop (key = asin|shop url). The VA's progress is kept here, in the hub: state, alert price set, Amazon price then, who, when, note.
 'use strict';
-module.exports = ({ db, now }) => {
+module.exports = ({ db, now, addWatch }) => {
   db.exec(`CREATE TABLE IF NOT EXISTS mon_items(user_id INTEGER NOT NULL, key TEXT NOT NULL, asin TEXT, title TEXT, retailer TEXT, url TEXT, page_price REAL, alert_price REAL, amazon_now REAL, file_status TEXT, in_file INTEGER DEFAULT 1, seen_at TEXT, PRIMARY KEY(user_id, key));
     CREATE TABLE IF NOT EXISTS mon_state(user_id INTEGER NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, alert_set REAL, amazon_at_add REAL, added_at TEXT, by_name TEXT, at TEXT, note TEXT, PRIMARY KEY(user_id, key));
     CREATE TABLE IF NOT EXISTS mon_log(id INTEGER PRIMARY KEY, user_id INTEGER, key TEXT, action TEXT, alert REAL, by_name TEXT, at TEXT, note TEXT);`);
@@ -25,7 +25,7 @@ module.exports = ({ db, now }) => {
     }
     const gone = db.prepare("SELECT key FROM mon_items WHERE user_id=? AND in_file=1 AND COALESCE(src,'file')='file'").all(uid).filter(r => !seen.has(r.key));
     for (const r of gone) db.prepare('UPDATE mon_items SET in_file=0 WHERE user_id=? AND key=?').run(uid, r.key);
-    syncOA(uid); return seen.size;
+    tick(uid); return seen.size;
   }
 
   // a row's state: from the VA's last action plus what the file says now
@@ -70,17 +70,49 @@ module.exports = ({ db, now }) => {
     for (const it of db.prepare('SELECT * FROM mon_items WHERE user_id=?').all(uid)) {
       const l = L.get(it.url); if (!l || !l.unbought) continue; const st = S.get(it.key); const state = stateOf(it, st);
       if (state === 'add') { if (l.paused) db.prepare('UPDATE oa_leads SET paused=0 WHERE id=?').run(l.id); /* back on the watchlist: watch it again */ db.prepare('INSERT INTO mon_state(user_id,key,state,alert_set,amazon_at_add,added_at,by_name,at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,key) DO UPDATE SET state=excluded.state, alert_set=excluded.alert_set, amazon_at_add=excluded.amazon_at_add, added_at=excluded.added_at, by_name=excluded.by_name, at=excluded.at, note=NULL').run(uid, it.key, 'added', it.alert_price, it.amazon_now, t, st && st.by_name && st.state === 'linking' ? st.by_name : 'HubAIO', t); log(it.key, 'added', it.alert_price, 'saved in HubAIO'); n++; }
-      if ((state === 'added' || state === 'change' || state === 'add') && it.alert_price != null && Math.abs((l.buy_cog ?? -1) - it.alert_price) >= 0.005) { db.prepare('UPDATE oa_leads SET buy_cog=? WHERE id=?').run(it.alert_price, l.id); if (state !== 'add') log(it.key, 'updated', it.alert_price, 'HubAIO target set to the alert price'); n++; }
+      if ((state === 'added' || state === 'change' || state === 'add' || state === 'problem') && it.alert_price != null && Math.abs((l.buy_cog ?? -1) - it.alert_price) >= 0.005) { db.prepare('UPDATE oa_leads SET buy_cog=? WHERE id=?').run(it.alert_price, l.id); if (state !== 'add') log(it.key, 'updated', it.alert_price, 'HubAIO target set to the alert price'); n++; }
       if ((state === 'added' || state === 'change') && st && Math.abs((st.alert_set ?? -1) - it.alert_price) >= 0.005) db.prepare("UPDATE mon_state SET state='added', alert_set=?, at=? WHERE user_id=? AND key=?").run(it.alert_price, t, uid, it.key);
       if (state === 'remove' && !l.paused) { db.prepare('UPDATE oa_leads SET paused=1 WHERE id=?').run(l.id); db.prepare("UPDATE mon_state SET state='removed', by_name=?, at=? WHERE user_id=? AND key=?").run('HubAIO (auto)', t, uid, it.key); log(it.key, 'removed', it.alert_price, 'HubAIO watch paused'); n++; }
     }
     return n;
   }
+  // AUTO: every item on the list becomes a HubAIO watch by itself (no one opens the page): the hub saves the watch page with the alert price as the target,
+  // the Discount profile's portal runs then read price + stock with that shop's taught rules, and syncOA ticks it Added. Nothing is ever bought or put in a basket by this.
+  function autoAdd(uid) {
+    if (!addWatch) return 0; let L; try { L = new Set(db.prepare('SELECT url FROM oa_leads WHERE user_id=?').all(uid).map(l => l.url)); } catch (e) { L = new Set(); }
+    const S = new Map(db.prepare('SELECT * FROM mon_state WHERE user_id=?').all(uid).map(r => [r.key, r])); let n = 0;
+    for (const it of db.prepare("SELECT * FROM mon_items WHERE user_id=? AND in_file=1 AND file_status='watching'").all(uid)) {
+      if (stateOf(it, S.get(it.key)) !== 'add' || L.has(it.url) || !(it.alert_price > 0) || !cleanUrl(it.url)) continue;
+      let r; try { r = addWatch(uid, { url: it.url, title: it.title, retailer: it.retailer, asin: it.asin, target: it.alert_price, price: it.page_price, amzPrice: it.amazon_now, why: 'price', notes: 'From the Monitors list (added automatically)' }); } catch (e) { r = { ok: false, error: e.message }; }
+      if (r && r.ok) { n++; db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, it.key, 'added', it.alert_price, 'Hub (auto)', now(), 'Watch saved in HubAIO automatically'); }
+      else problem(uid, it.key, 'Couldn\'t add it automatically: ' + txt(r && r.error || 'unknown reason', 120));
+    }
+    if (n) syncOA(uid); return n;
+  }
+  // what HubAIO's last read says about the shop: a page it can't read yet needs that shop taught once (then every item there works)
+  const TEACH = /teach this (retailer|shop)|no add to basket button found|stock not clear|didn'?t show \(no price or add to basket/i, ROBOT = /robot|captcha|are you human|access denied|blocked/i;
+  const AUTO = 'Hub (auto)';
+  function problem(uid, key, note) { db.prepare('INSERT INTO mon_state(user_id,key,state,by_name,at,note) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,key) DO UPDATE SET state=excluded.state, by_name=excluded.by_name, at=excluded.at, note=excluded.note').run(uid, key, 'problem', AUTO, now(), note); db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, key, 'problem', null, AUTO, now(), note); }
+  function autoCheck(uid) {
+    let L; try { L = new Map(db.prepare('SELECT url, domain, retailer, reason, checked_at, price FROM oa_leads WHERE user_id=? AND unbought=1').all(uid).map(l => [l.url, l])); } catch (e) { return 0; }
+    const S = new Map(db.prepare('SELECT * FROM mon_state WHERE user_id=?').all(uid).map(r => [r.key, r])); let n = 0;
+    for (const it of db.prepare('SELECT * FROM mon_items WHERE user_id=? AND in_file=1').all(uid)) {
+      const l = L.get(it.url); const st = S.get(it.key); if (!l || !l.checked_at || !st) continue; const shop = it.retailer || l.retailer || l.domain;
+      const bad = TEACH.test(l.reason || '') ? 'HubAIO can\'t read ' + shop + ' yet. Open this page, then in HubAIO open "Something wrong? Teach this shop" and pick the price, the Add to basket button and the stock message. One teach fixes every ' + shop + ' item.'
+        : ROBOT.test(l.reason || '') ? shop + ' showed a robot check, so HubAIO left it. Open the page yourself once; if it keeps happening, tell Lewis.' : null;
+      if (st.state === 'added' && bad) { problem(uid, it.key, bad); n++; }
+      else if (st.state === 'problem' && st.by_name === AUTO && !bad && l.checked_at > st.at && /HubAIO can't read|robot check/.test(st.note || '')) { // read fine since: back to Added by itself
+        db.prepare("UPDATE mon_state SET state='added', alert_set=COALESCE(alert_set, ?), added_at=COALESCE(added_at, ?), by_name=?, at=?, note=NULL WHERE user_id=? AND key=?").run(it.alert_price, now(), AUTO, now(), uid, it.key);
+        db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, it.key, 'reopen', it.alert_price, AUTO, now(), 'Read fine now: back to Added'); n++; }
+    }
+    return n;
+  }
+  function tick(uid) { let a = 0, b = 0; try { a = autoAdd(uid); } catch (e) { } try { syncOA(uid); } catch (e) { } try { b = autoCheck(uid); } catch (e) { } return { added: a, changed: b }; }
   // the VA saved a watch page in HubAIO: remember who, so the row says so
   function linked(uid, url, by) { const it = db.prepare('SELECT key FROM mon_items WHERE user_id=? AND url=? AND in_file=1').get(uid, String(url || '')); if (!it) return false; syncOA(uid); db.prepare("UPDATE mon_state SET by_name=? WHERE user_id=? AND key=? AND state='added'").run(txt(by, 40), uid, it.key); return true; }
   const onList = (uid, url) => !!db.prepare("SELECT 1 FROM mon_items WHERE user_id=? AND url=? AND in_file=1 AND file_status='watching'").get(uid, String(url || ''));
   function view(uid) {
-    expireNear(uid); syncOA(uid);
+    expireNear(uid); tick(uid);
     const R = rows(uid); const c = s => R.filter(r => s.includes(r.state)).length;
     let src = {}; try { src = db.prepare('SELECT wl_at, wl_error FROM deal_rules WHERE user_id=?').get(uid) || {}; } catch (e) { }
     return { rows: R, counts: { todo: c(['add', 'change', 'remove']), added: c(['added']), problem: c(['problem']) }, importedAt: src.wl_at || null, error: src.wl_error || null,
@@ -103,5 +135,5 @@ module.exports = ({ db, now }) => {
     db.prepare('INSERT INTO mon_log(user_id,key,action,alert,by_name,at,note) VALUES(?,?,?,?,?,?,?)').run(uid, key, action, it.alert_price, who, t, note || null);
     return view(uid);
   }
-  return { importFile, addNear, view, mark, syncOA, linked, onList, _stateOf: stateOf };
+  return { importFile, addNear, view, mark, syncOA, linked, onList, tick, autoAdd, autoCheck, _stateOf: stateOf };
 };

@@ -139,7 +139,7 @@ const VA_MON_PAGES = new Set(['/monitors', '/monitors.js', '/styles.css', '/icon
 const vaAllowed = (u, m, p) => u.vaRole === 'monitors' ? VA_MON_API.has(m + ' ' + p) : u.vaRole === 'both' ? VA_MON_API.has(m + ' ' + p) || VA_OK.has(m + ' ' + p) : VA_OK.has(m + ' ' + p);
 // Jasmine's login (made before roles): Deals found and Monitors, as asked
 try { db.prepare("UPDATE users SET va_role='both' WHERE owner_id IS NOT NULL AND va_role IS NULL AND lower(username) LIKE 'jasmin%'").run(); } catch (e) { }
-let MON_ = null; const mon = () => MON_ || (MON_ = require('./monitors.js')({ db, now }));
+let MON_ = null; const mon = () => MON_ || (MON_ = require('./monitors.js')({ db, now, addWatch: (u, b) => oa().captureLead(u, b) }));
 setInterval(() => db.prepare('DELETE FROM sessions WHERE expires_at<?').run(Date.now()), 3600e3).unref();
 
 // ---------- helpers ----------
