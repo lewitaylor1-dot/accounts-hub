@@ -37,6 +37,23 @@ chrome.alarms.getAll(list => { const names = new Set((list || []).map(a => a.nam
   await closeLeftovers();
   const wt = (await chrome.storage.session.get('watchTab')).watchTab; if (wt) { try { await chrome.tabs.remove(wt); } catch (e) {} await chrome.storage.session.remove('watchTab'); } // the Amazon watch's tab from before
 })().catch(() => {}); // "No SW" while Chrome swaps in a reloaded extension is harmless
+// Discount profile only: tabs piling up. Chrome's "continue where you left off" brings back every old working tab on each restart (as ordinary tabs HubAIO no longer
+// knows), and pages sometimes open their own. In this profile, HubAIO closes any web tab that isn't its own working tab, isn't pinned, isn't the hub, and nobody has looked at
+// for 2 hours, plus every leftover straight after Chrome starts. Pin a tab to keep it. Account profiles are never touched.
+async function sweepTabs(atStart) {
+  try { const c = await cfg(); if (c.key !== 'portal') return 0; const keep = await hubTabIds(); let hubHost = ''; try { hubHost = new URL(c.hub || c.hubUrl || '').host; } catch (e) { }
+    let n = 0; const old = Date.now() - 2 * 3600e3;
+    for (const t of await chrome.tabs.query({})) {
+      const u = t.url || t.pendingUrl || ''; if (!/^https?:\/\//.test(u) || t.pinned || t.active || keep.includes(t.id) || t.audible) continue;
+      try { if (hubHost && new URL(u).host === hubHost) continue; } catch (e) { }
+      if (!atStart && t.lastAccessed && t.lastAccessed > old) continue;
+      try { await chrome.tabs.remove(t.id); n++; } catch (e) { } }
+    if (n) await log('Closed ' + n + ' leftover tab' + (n === 1 ? '' : 's') + (atStart ? ' after Chrome restarted' : ' nobody had looked at for 2 hours') + ' (pin a tab to keep it)');
+    return n; } catch (e) { return 0; }
+}
+Promise.resolve(chrome.alarms.create('tabsweep', { periodInMinutes: 30, delayInMinutes: 5 })).catch(() => {});
+chrome.alarms.onAlarm.addListener(a => { if (a.name === 'tabsweep') sweepTabs(false).catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { setTimeout(() => sweepTabs(true).catch(() => {}), 20000); });
 chrome.runtime.onStartup.addListener(() => { setup(); log('Profile opened: HubAIO ' + chrome.runtime.getManifest().version + ' checking in with the hub').catch(() => {}); setTimeout(() => pollHub().catch(() => {}), 3000); Promise.resolve(chrome.alarms.create('startup', { delayInMinutes: 2 })).catch(() => {}); });
 // HubAIO's own files updated on disk (by the auto-updater): reload into the new version when nothing is running
 async function selfUpdate() {

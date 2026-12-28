@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HubAIO",
-  "version": "2.21.14",
+  "version": "2.21.15",
   "description": "Syncs orders, Subscribe & Save, spend and delivery codes to your Accounts Hub, plus the Lewi AIO tools: Prep Extractor, ASIN Inventory Check, Add to Inventory, S&S batch cancel and Acc Warmer.",
   "background": {
     "service_worker": "background.js"
