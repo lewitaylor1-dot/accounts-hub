@@ -31,7 +31,7 @@ const ICON = {
   codes: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M9 15.5h.01M12 15.5h.01M15 15.5h.01" stroke-width="2.4"/></svg>',
   accounts: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>'
 };
-const HUB_VERSION = '13.5.94'; const EXT_VERSION = '2.21.14'; // the HubAIO zip this hub hands out
+const HUB_VERSION = '13.5.95'; const EXT_VERSION = '2.21.14'; // the HubAIO zip this hub hands out
 const verLt = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
 const extDl = (cls, label) => '<a class="' + (cls || 'btn small') + '" href="/downloads/HubAIO.zip" download="HubAIO-' + EXT_VERSION + '.zip">' + (label || 'Download HubAIO ' + EXT_VERSION) + '</a>';
 const THEME = { get() { try { return localStorage.getItem('hubTheme') === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }, apply(t) { document.documentElement.dataset.theme = t; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'light' ? '#ffffff' : '#12151c'; }, set(t) { try { localStorage.setItem('hubTheme', t); } catch (e) {} this.apply(t); } };
@@ -3532,7 +3532,7 @@ document.addEventListener('click', e => { const r = e.target.closest('[data-bizr
   const g = e.target.closest('[data-ovgo]'); if (!g) return; e.preventDefault(); if (g.dataset.ovst !== undefined && g.dataset.ovst !== '') MAILD().st = g.dataset.ovst; else if (g.dataset.ovgo === 'morders') MAILD().st = 'all';
   UI.view = g.dataset.ovgo; location.hash = '#' + g.dataset.ovgo; render(); window.scrollTo(0, 0); });
 // ---------- Prep run: your sheet's five steps (Review → Cancel → Needs adding → List → Finalise) ----------
-const PRP = () => (UI.prp ||= { data: null, at: 0, busy: false, err: '', step: 1, when: 'all', acct: '', sel: new Set(), pricing: false, final: null, finalBusy: false, listRes: {}, listBusy: false, t: null });
+const PRP = () => (UI.prp ||= { data: null, at: 0, busy: false, err: '', step: 1, when: 'all', accts: new Set(), sel: new Set(), pricing: false, final: null, finalBusy: false, listRes: {}, listBusy: false, t: null });
 async function prpLoad(force) {
   const o = PRP(); if (o.busy || (!force && Date.now() - o.at < 20000)) return; o.busy = true; o.at = Date.now();
   try { o.data = await api('GET', '/api/prep'); o.err = ''; } catch (e) { o.err = e.message; }
@@ -3546,7 +3546,7 @@ const prpProfit = (d, l) => { // per unit, using your VAT setting
   return { p, roi: cost > 0 ? Math.round(p / cost * 1000) / 10 : 0, ok: p >= d.minProfit && (cost > 0 ? p / cost * 100 : 0) >= d.minRoi };
 };
 function prpScope(d, o) {
-  return d.lines.filter(l => (!o.acct || l.accountId === o.acct) && (o.when === 'all' || (o.when === 'day' ? l.arrive === o.day : o.when === 'tt' ? (!l.arrive || daysTo(l.arrive) <= 1) : (!l.arrive || daysTo(l.arrive) <= 3))));
+  o.accts ||= new Set(); return d.lines.filter(l => (!o.accts.size || o.accts.has(l.accountId)) && (o.when === 'all' || (o.when === 'day' ? l.arrive === o.day : o.when === 'tt' ? (!l.arrive || daysTo(l.arrive) <= 1) : (!l.arrive || daysTo(l.arrive) <= 3))));
 }
 function prpNeeds(d, o) { // kept, not listed: one row per ASIN, for the run you've picked on Review (arriving day / account)
   const by = {}; for (const l of (o ? prpScope(d, o) : d.lines)) if (l.decision === 'keep' && !(d.items[l.asin] || {}).listed) (by[l.asin] ||= []).push(l);
@@ -3567,13 +3567,18 @@ function viewPrepRun() {
   const body = o.step === 1 ? prpReview(d, o) : o.step === 2 ? prpCancel(d, o, toCancel) : o.step === 3 ? prpNeedsView(d, o, needs) : o.step === 4 ? prpList(d, o, needs) : prpFinal(d, o);
   return head + prpRunBar(d, o) + bar + body;
 }
+const PR_STALE_H = 6; // order figures read longer ago than this may be out of date: re-read before cancelling on price
+const prStale = l => !l.readAt || (Date.now() - Date.parse(l.readAt)) > PR_STALE_H * 3600e3;
+const agoTxt = t => { if (!t) return 'never'; const h = (Date.now() - Date.parse(t)) / 3600e3; return h < 1 ? Math.max(1, Math.round(h * 60)) + ' min ago' : h < 48 ? Math.round(h) + 'h ago' : Math.round(h / 24) + ' days ago'; };
 function prpRunBar(d, o) { // pick the run once (a delivery day, or a window, and optionally one account): every step follows it
   const accts = [...new Map(d.lines.map(l => [l.accountId, l.email || l.account])).entries()];
-  const dayN = {}; for (const l of d.lines) if (l.arrive && daysTo(l.arrive) >= 0 && (!o.acct || l.accountId === o.acct)) dayN[l.arrive] = (dayN[l.arrive] || 0) + 1;
+  const dayN = {}; for (const l of d.lines) if (l.arrive && daysTo(l.arrive) >= 0 && (!o.accts.size || o.accts.has(l.accountId))) dayN[l.arrive] = (dayN[l.arrive] || 0) + 1;
   const days = Object.entries(dayN).sort((a, b) => a[0].localeCompare(b[0])).slice(0, 7);
   return '<div class="row pr-run" style="gap:8px;flex-wrap:wrap;margin:0 0 12px"><span class="pr-run-l">This run:</span><div class="cp-chips">' + [['all', 'Everything in the run'], ['tt', 'Arriving today or tomorrow'], ['3', 'Next 3 days']].map(([k, l]) => '<button type="button" class="cp-chip' + (o.when === k ? ' on' : '') + '" data-prwhen="' + k + '">' + l + '</button>').join('') + '</div>' +
     '<div class="cp-chips" role="group" aria-label="Arriving on">' + days.map(([dy, n]) => '<button type="button" class="cp-chip' + (o.when === 'day' && o.day === dy ? ' on' : '') + '" data-prday="' + dy + '">Arriving ' + fmtDay(dy) + ' <span class="dim">' + n + '</span></button>').join('') + '<label class="sr" for="prDay">Arriving on a date</label><input type="date" id="prDay" value="' + (o.when === 'day' ? esc(o.day) : '') + '" title="Arriving on a date" style="max-width:150px"></div>' +
-    '<label class="sr" for="prAcct">Account</label><select id="prAcct" style="max-width:260px"><option value="">All accounts</option>' + accts.map(([id, n]) => '<option value="' + esc(id) + '"' + (o.acct === id ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select>' + '</div>';
+    '</div><div class="row" style="gap:8px;flex-wrap:wrap;margin:-4px 0 12px;align-items:center"><span class="pr-run-l">Accounts:</span><div class="cp-chips" role="group" aria-label="Accounts in this run"><button type="button" class="cp-chip' + (!o.accts.size ? ' on' : '') + '" data-pracct="" aria-pressed="' + !o.accts.size + '">All accounts</button>' +
+      accts.map(([id, n]) => { const on = o.accts.has(id); return '<button type="button" class="cp-chip' + (on ? ' on' : '') + '" data-pracct="' + esc(id) + '" aria-pressed="' + on + '">' + esc(n) + ' <span class="dim">' + d.lines.filter(l => l.accountId === id).length + '</span></button>'; }).join('') + '</div>' + (o.accts.size ? '<span class="dim">' + plural(o.accts.size, 'account') + ' picked</span>' : '') + (() => { const sc = prpScope(d, o); const ids = [...new Set(sc.map(l => l.accountId))]; const old = sc.filter(prStale).length;
+      return ids.length ? '<button type="button" class="small' + (old ? ' primary' : '') + '" data-prsync="' + esc(ids.join(',')) + '"' + (o.syncing ? ' disabled' : '') + ' title="Re-reads these orders on Amazon so COG is up to date">' + (o.syncing ? 'Re-reading orders…' : 'Re-read ' + plural(ids.length, 'account') + '\'s orders') + '</button>' + (old ? '<span class="warn-t" style="font-size:12.5px">' + plural(old, 'line') + ' read over ' + PR_STALE_H + 'h ago: re-read before cancelling on price</span>' : '') : ''; })() + '</div>';
 }
 function prpReview(d, o) {
   const L = prpScope(d, o);
@@ -3590,10 +3595,10 @@ function prpReview(d, o) {
       '<td><a class="btn small" href="' + sas(l) + '" target="_blank" rel="noopener" title="Opens SellerAmp with this ASIN and its COG filled in">SAS ↗</a></td>' +
       '<td><div>' + esc(l.account) + ' <span class="dim">' + esc(DOMS[l.domain] ? DOMS[l.domain].name : l.domain) + '</span></div><div class="num dim" style="font-size:12px">' + esc(l.orderId) + '</div><div class="dim" style="font-size:12px">' + (l.arrive ? arrivingText(l.arrive) : 'no date yet') + (l.sns ? ' · S&amp;S' : '') + '</div></td>' +
       '<td class="r num">' + l.qty + (l.qtyCheck ? ' <span class="hot-t" title="Quantity needs checking">⚠</span>' : '') + '</td>' +
-      '<td class="r num">' + (l.unit != null ? gbp2(l.unit) : '–') + '</td>' +
+      '<td class="r num">' + (l.unit != null ? gbp2(l.unit) : '–') + '<div class="' + (prStale(l) ? 'warn-t' : 'dim') + '" style="font-size:11.5px;font-family:inherit" title="When this order was last read on Amazon">read ' + agoTxt(l.readAt) + '</div></td>' +
       '<td class="pr-dec">' + (st ? '<span class="' + st[1] + '" style="font-size:12.5px">' + st[0] + '</span>' + (/hot/.test(st[1]) ? // a cancel that didn't go through: keep it after all, or try again
           '<div class="row pr-fixed"><button type="button" class="small" data-prdec="keep" data-key="' + l.key + '" title="The cancel didn\'t happen: keep this item in the run">Keep instead</button>' + (l.cancellable && ['unconfirmed', 'not_found', 'signed_out', 'blocked', 'error'].includes(l.action.status) ? '<button type="button" class="small ghost" data-prretry="' + l.key + '" title="Send the cancel to HubAIO again">Retry cancel</button>' : '') + '</div>' : '') :
-        '<div class="seg pr-seg"><button type="button" data-prdec="keep" data-key="' + l.key + '" aria-pressed="' + (l.decision === 'keep') + '">Keep</button><button type="button" data-prdec="cancel" data-key="' + l.key + '" aria-pressed="' + (l.decision === 'cancel') + '"' + (l.cancellable ? '' : ' disabled title="Arrived or past its delivery date: too late to cancel"') + '>Cancel</button></div>') + '<button type="button" class="linkish pr-rm" data-prclear="' + l.key + '" title="Takes this line out of the prep run (business supplies, personal buys…). Nothing is cancelled on Amazon and nothing goes to your sheet.">Remove</button><div style="margin-top:6px">' + rbwBtn({ asin: l.asin, domain: l.domain, target: l.unit, title: l.title, accountId: l.accountId, bought: l.orderDate }) + '</div></td></tr>'; };
+        '<div class="seg pr-seg"><button type="button" data-prdec="keep" data-key="' + l.key + '" aria-pressed="' + (l.decision === 'keep') + '">Keep</button><button type="button" data-prdec="cancel" data-key="' + l.key + '" aria-pressed="' + (l.decision === 'cancel') + '"' + (!l.cancellable ? ' disabled title="Arrived or past its delivery date: too late to cancel"' : prStale(l) && l.decision !== 'cancel' ? ' disabled title="This order was last read ' + agoTxt(l.readAt) + ': its price may have changed. Press Re-read above first."' : '') + '>Cancel</button></div>') + '<button type="button" class="linkish pr-rm" data-prclear="' + l.key + '" title="Takes this line out of the prep run (business supplies, personal buys…). Nothing is cancelled on Amazon and nothing goes to your sheet.">Remove</button><div style="margin-top:6px">' + rbwBtn({ asin: l.asin, domain: l.domain, target: l.unit, title: l.title, accountId: l.accountId, bought: l.orderDate }) + '</div></td></tr>'; };
   const tbl = sorted.length ? '<div class="tablewrap"><table class="pv-tbl pv-nofirst pr-tbl"><thead><tr><th class="pr-cb"><input type="checkbox" data-prselall' + (allSel ? ' checked' : '') + ' aria-label="Select all"></th><th>Item</th><th>Check</th><th>Account · order</th><th class="r">Qty</th><th class="r">COG/unit</th><th>Keep / Cancel</th></tr></thead><tbody>' + sorted.map(row).join('') + '</tbody></table></div>'
     : '<p class="dim" style="margin:0">' + (d.lines.length ? 'Nothing arriving in this window. Try "Everything in the run".' : 'No Amazon orders in the run. Sync your accounts, then come back.') + '</p>';
   const nCx = prpScope(d, o).filter(l => l.decision === 'cancel' && !l.action).length;
@@ -3619,7 +3624,7 @@ function prpCancel(d, o, list) {
 function prpNeedsView(d, o, needs) {
   const opt = (map, v) => Object.entries(map || {}).map(([k, l]) => '<option value="' + esc(k) + '"' + (k === v ? ' selected' : '') + '>' + esc(l) + '</option>').join('');
   const keptAsins = new Set(prpScope(d, o).filter(l => l.decision === 'keep').map(l => l.asin)); const already = [...keptAsins].filter(a => (d.items[a] || {}).listed).length;
-  const runName = (o.when === 'day' && o.day ? 'arriving ' + fmtDay(o.day) : o.when === 'tt' ? 'arriving today or tomorrow' : o.when === '3' ? 'arriving in the next 3 days' : 'everything in the run') + (o.acct ? ' · ' + esc((d.lines.find(l => l.accountId === o.acct) || {}).account || 'one account') : '');
+  const runName = (o.when === 'day' && o.day ? 'arriving ' + fmtDay(o.day) : o.when === 'tt' ? 'arriving today or tomorrow' : o.when === '3' ? 'arriving in the next 3 days' : 'everything in the run') + (o.accts.size === 1 ? ' · ' + esc((d.lines.find(l => o.accts.has(l.accountId)) || {}).account || 'one account') : o.accts.size ? ' · ' + o.accts.size + ' accounts' : '');
   return '<section class="panel"><div class="panel-bd pr-body"><p class="dim" style="margin:0 0 10px;font-size:12.5px">Kept items for this run: <b>' + runName + '</b>. (change it above)</p>' +
     '<p style="margin-top:0">Kept items you don\'t sell yet, one row per ASIN (repeat orders merged). Set the price, then go to <b>List</b>. ' + (already ? plural(already, 'kept item') + ' you already sell ' + (already === 1 ? 'goes' : 'go') + ' straight to Finalise with ' + (already === 1 ? 'its' : 'their') + ' live SKU.' : '') + '</p>' +
     (needs.length ? '<div class="tablewrap"><table class="pv-tbl pr-tbl"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">COG/unit</th><th class="r">Buy Box</th><th>List price</th><th>SKU</th><th>Batteries</th><th>Dangerous goods</th><th>VAT code</th><th>Max qty</th></tr></thead><tbody>' +
@@ -3664,6 +3669,10 @@ function prpFinal(d, o) {
 document.addEventListener('click', async e => {
   const o = PRP(); const d = o.data; let t;
   if ((t = e.target.closest('[data-prstep]'))) { o.step = +t.dataset.prstep; if (o.step === 5) o.final = null; render(); window.scrollTo({ top: 0 }); return; }
+  if ((t = e.target.closest('[data-prsync]'))) { const ids = t.dataset.prsync.split(',').filter(Boolean); o.syncing = true; render();
+    try { await api('POST', '/api/sync-request', { accountIds: ids }); toast('Re-reading orders on ' + plural(ids.length, 'account') + '. The COG updates as each profile finishes.'); } catch (x) { o.syncing = false; toast(x.message); render(); return; }
+    let n = 0; const iv = setInterval(async () => { n++; try { o.data = await api('GET', '/api/prep'); } catch (x) { } if (n >= 20) { clearInterval(iv); o.syncing = false; } if (UI.view === 'prep') render(); }, 15000); return; }
+  if ((t = e.target.closest('[data-pracct]'))) { o.accts ||= new Set(); const id = t.dataset.pracct; if (!id) o.accts.clear(); else if (o.accts.has(id)) o.accts.delete(id); else o.accts.add(id); o.sel.clear(); o.final = null; render(); return; }
   if ((t = e.target.closest('[data-prwhen]'))) { o.when = t.dataset.prwhen; o.sel.clear(); o.final = null; render(); return; }
   if ((t = e.target.closest('[data-prday]'))) { o.when = 'day'; o.day = t.dataset.prday; o.sel.clear(); o.final = null; render(); return; }
   if ((t = e.target.closest('[data-prretry]'))) { // failed cancels go back to HubAIO
@@ -3714,7 +3723,7 @@ document.addEventListener('change', async e => {
   const t = e.target; const o = PRP(); const d = o.data; if (!d) return;
   if (t.matches('[data-prsel]')) { if (t.checked) o.sel.add(t.dataset.prsel); else o.sel.delete(t.dataset.prsel); render(); }
   else if (t.matches('[data-prselall]')) { const L = prpScope(d, o); if (t.checked) L.forEach(l => o.sel.add(l.key)); else o.sel.clear(); render(); }
-  else if (t.id === 'prAcct') { o.acct = t.value; o.sel.clear(); o.final = null; render(); }
+
   else if (t.id === 'prDay') { if (t.value) { o.when = 'day'; o.day = t.value; } else o.when = 'all'; o.sel.clear(); o.final = null; render(); }
   else if (t.id === 'prVat') { d.vatReg = t.checked; render(); try { await api('POST', '/api/prep/opts', { vatReg: t.checked }); } catch (err) { toast(err.message); } }
   else if (t.id === 'prTab') { try { await api('POST', '/api/prep/opts', { masterTab: t.value }); d.masterTab = t.value.trim(); render(); } catch (err) { toast(err.message); } }
