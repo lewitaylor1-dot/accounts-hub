@@ -372,6 +372,7 @@ CREATE TABLE IF NOT EXISTS sp_uploads(id INTEGER PRIMARY KEY, user_id INTEGER NO
         fulfillment_availability: [{ fulfillment_channel_code: 'AMAZON_EU', marketplace_id: M.id }],
         purchasable_offer: [{ currency: M.ccy, audience: 'ALL', our_price: [{ schedule: [{ value_with_tax: price }] }], marketplace_id: M.id }] } };
       const mq = Math.trunc(+it.maxQty); if (mq >= 1) body.attributes.max_order_quantity = [{ value: mq, marketplace_id: M.id }];
+      if (!it.batteries) it.batteries = 'n'; if (!it.dg) it.dg = 'not_applicable'; // your defaults: No batteries, not dangerous goods (change them on the item when it's different)
       if (it.batteries === 'y' || it.batteries === 'n') body.attributes.batteries_required = [{ value: it.batteries === 'y', marketplace_id: M.id }];
       if (PTC[it.ptc]) body.attributes.product_tax_code = [{ value: it.ptc, marketplace_id: M.id }];
       if (DG[it.dg]) body.attributes.supplier_declared_dg_hz_regulation = [{ value: it.dg, marketplace_id: M.id }];
