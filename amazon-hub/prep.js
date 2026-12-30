@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS prep_fees(user_id INTEGER NOT NULL REFERENCES users(i
     const dec = new Map(db.prepare('SELECT * FROM prep_lines WHERE user_id=?').all(uid).map(r => [r.purchase_id + '|' + r.asin, r]));
     const accts = Object.fromEntries(db.prepare('SELECT id, label, email FROM accounts WHERE user_id=?').all(uid).map(a => [a.id, a]));
     const act = db.prepare('SELECT status, done_at, picked_at, message FROM sell_actions WHERE id=? AND user_id=?');
+    let SY = {}; try { for (const r of db.prepare('SELECT account_id, domain, orders_synced_at FROM sync').all()) SY[r.account_id + '|' + r.domain] = r.orders_synced_at; } catch (e) { } // when each account's orders were last read
     const rows = db.prepare(`SELECT id, account_id, domain, order_id, order_date, first_seen, delivery_date, delivered, items, total, currency, promo, shipping, kind, status, cancelled, updated_at FROM purchases
       WHERE user_id=? AND COALESCE(order_date, substr(first_seen,1,10))>=? AND status NOT IN ('ignored','removed') ORDER BY order_date DESC, id DESC`).all(uid, addDays(today, -35));
     const out = [];
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS prep_fees(user_id INTEGER NOT NULL REFERENCES users(i
         out.push({ key: p.id + '|' + asin, pid: p.id, asin, title: i.title || '', accountId: p.account_id, account: shortN(a) || a.label || '', email: a.email || '', domain: p.domain, orderId: p.order_id,
           orderDate: p.order_date || String(p.first_seen || '').slice(0, 10), arrive: p.delivery_date || null, arrived, sns: p.kind === 'sns', qty: q, qtyCheck: i.qtySrc === 'check',
           total: line == null ? null : r2(line * fx), unit: line == null ? null : r2(line * fx / q), currency: p.currency || 'GBP', cancelled: !!p.cancelled,
-          readAt: p.updated_at || null, decision: d ? d.decision : null, cancellable: !arrived && !p.cancelled,
+          readAt: p.updated_at || null, acctReadAt: SY[p.account_id + '|' + p.domain] || null, decision: d ? d.decision : null, cancellable: !arrived && !p.cancelled,
           action: x ? { status: x.done_at ? x.status : x.picked_at ? (Date.now() - Date.parse(x.picked_at) > 20 * 60e3 ? 'stalled' : 'working') : 'queued', message: x.message || '' } : null });
       });
     }
