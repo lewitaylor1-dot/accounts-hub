@@ -520,6 +520,11 @@ async function api(req, res, url) {
       if (op) { db.prepare('UPDATE sync_requests SET picked_at=? WHERE id=?').run(now(), op.id); const d = op.domains ? JSON.parse(op.domains)[0] : null; return send(res, 200, { request: { id: op.id, mode: op.mode, url: op.open_url, domain: d } }, cors); }
       if (busy) return send(res, 200, { request: null }, cors); // mid-run: just checking in, hand the request over once it's free
       const r = db.prepare("SELECT * FROM sync_requests WHERE user_id=? AND account_id=? AND done_at IS NULL AND (stop IS NULL OR stop=0) AND (mode IS NULL OR mode='codes' OR (mode='actions' AND ?)) AND created_at > ? AND (picked_at IS NULL OR picked_at < ?) ORDER BY id LIMIT 1").get(u.id, key, (ver[0] > 2 || (ver[0] === 2 && (ver[1] || 0) >= 9)) ? 1 : 0, new Date(Date.now() - 6 * 3600e3).toISOString(), new Date(Date.now() - 5 * 60e3).toISOString());
+      if (!r && (ver[0] > 2 || (ver[0] === 2 && (ver[1] || 0) >= 9))) { // cancels/skips still waiting but their run request expired or got lost while HubAIO was busy: ask again, so nothing queued is stranded
+        const waiting = db.prepare("SELECT 1 FROM sell_actions WHERE user_id=? AND account_id=? AND done_at IS NULL AND (run_after IS NULL OR run_after<=?) AND (picked_at IS NULL OR picked_at < ?) LIMIT 1").get(u.id, key, now(), new Date(Date.now() - 30 * 60e3).toISOString());
+        if (waiting && !db.prepare("SELECT 1 FROM sync_requests WHERE account_id=? AND mode='actions' AND done_at IS NULL AND created_at > ?").get(key, new Date(Date.now() - 6 * 3600e3).toISOString())) {
+          const id = Number(db.prepare("INSERT INTO sync_requests(user_id,account_id,domains,created_at,mode,picked_at) VALUES(?,?,NULL,?,'actions',?)").run(u.id, key, now(), now()).lastInsertRowid);
+          return send(res, 200, { request: { id, domains: null, mode: 'actions' } }, cors); } }
       if (!r) return send(res, 200, { request: null }, cors);
       db.prepare('UPDATE sync_requests SET picked_at=? WHERE id=?').run(now(), r.id);
       return send(res, 200, { request: { id: r.id, domains: r.domains ? JSON.parse(r.domains) : null, mode: r.mode === 'codes' || r.mode === 'actions' ? r.mode : null } }, cors);
