@@ -431,7 +431,7 @@ async function readStore(tabId, dom, c) {
   const subsK = new Set(((await get('subAsins', {}))[dom]) || []);
   const isSns = o => o.sns || ((o.items || []).length && subsK.size && o.items.every(i => !i.asin || subsK.has(i.asin)));
   const recheck = id => { const o = found.get(id), d = cache[id]; if (!o || !d || o.cancelled || !isSns(o)) return false; if (o.delivered) return false; const age = Date.now() - Date.parse(d.at || 0); const od = Date.parse(o.date || d.date || 0); return age > 3 * 3600e3 && (!od || Date.now() - od < 60 * 864e5); };
-  const need = c.codesOnly || stopNow ? [] : [...found.keys()].filter(id => !cache[id] || (moved(id) && isSns(found.get(id))) || recheck(id) || (!(cache[id].card && cache[id].card.last4) && (cache[id].tries || 1) < 3)).sort((a, b) => (cache[a] ? 1 : 0) - (cache[b] ? 1 : 0)).slice(0, c.maxDetails); // orders never read go first
+  const need = c.codesOnly || stopNow ? [] : [...found.keys()].filter(id => !cache[id] || (moved(id) && isSns(found.get(id))) || recheck(id) || (!(cache[id].card && cache[id].card.last4) && (cache[id].tries || 1) < 3)).sort((a, b) => ((cache[a] ? 1 : 0) - (cache[b] ? 1 : 0)) || (Date.parse((cache[a] || {}).at || 0) - Date.parse((cache[b] || {}).at || 0))).slice(0, Math.max(c.maxDetails || 20, c.reqId ? 60 : 30)); // orders never read go first, then the ones read longest ago (a Re-read from the hub takes up to 60)
   for (const id of need) {
     await nav(tabId, base + '/gp/your-account/order-details?orderID=' + encodeURIComponent(id));
     let d = await call(tabId, 'details');
