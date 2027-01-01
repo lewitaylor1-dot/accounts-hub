@@ -5,6 +5,7 @@
 //   - inventory ledger (GET_LEDGER_DETAIL_VIEW_DATA): units lost / damaged / found in Amazon's warehouses
 //   - your shipments (already in the hub): units sent vs units Amazon received
 'use strict';
+const { fixItems } = require('./qty');
 module.exports = ({ db, now, report, cogMap, eurOf, discordPost, ukId }) => {
   for (const q of [
     'CREATE TABLE IF NOT EXISTS rb_reimb(user_id INTEGER NOT NULL, rid TEXT NOT NULL, sku TEXT NOT NULL, approval TEXT, case_id TEXT, order_id TEXT, reason TEXT, fnsku TEXT, asin TEXT, title TEXT, unit REAL, total REAL, qty_cash INTEGER, qty_inv INTEGER, currency TEXT, PRIMARY KEY(user_id, rid, sku))',
@@ -79,7 +80,7 @@ module.exports = ({ db, now, report, cogMap, eurOf, discordPost, ukId }) => {
       for (const x of S) { const made = x.name_day || (String(x.name || '').match(/\((\d\d)\/(\d\d)\/(\d{4})/) || []).slice(1).reverse().join('-') || x.first_seen; // closed before the hub watched it: count from when it was created + 14 days (the earliest it could have closed)
         const from = x.closed_at || x.recv_at || (made ? new Date(Date.parse(String(made).slice(0, 10)) + 14 * 864e5).toISOString() : null); const age = daysSince(from); const done = x.status === 'CLOSED' || (x.recv_at && daysSince(x.recv_at) >= 30); if (!done) continue;
         const gap = x.shipped - x.received; const asin = asinOf(x.sku); const back = asin ? Math.min(gap, reimbBy(asin, /inbound/i, from && from.slice(0, 10))) : 0; const left = gap - back; if (left <= 0) continue;
-        const c = C.of(x.sku, asin); claims.push({ k: 'ship|' + x.shipment_id + '|' + x.sku, kind: 'shipment', asin, sku: x.sku, title: x.name, qty: left, cost: r2(c), owed: c != null ? r2(c * left) : null, since: from, ref: x.shipment_id, left: WINDOW - age,
+        const c = C.of(x.sku, asin); claims.push({ k: 'ship|' + x.shipment_id + '|' + x.sku, kind: 'shipment', asin, sku: x.sku, title: x.name, qty: left, need: x.shipped, before: made ? String(made).slice(0, 10) : from, cost: r2(c), owed: c != null ? r2(c * left) : null, since: from, ref: x.shipment_id, left: WINDOW - age,
           text: 'Shipment ' + x.shipment_id + ': I sent ' + x.shipped + ' x SKU ' + x.sku + (asin ? ' (' + asin + ')' : '') + ' and ' + x.received + ' were received, so ' + left + ' unit' + (left === 1 ? ' is' : 's are') + ' missing. Please investigate and reimburse. Proof of delivery and invoice attached.' }); }
     } catch (e) { }
     // 3) lost / damaged in Amazon's warehouses, not found and not reimbursed (Amazon usually pays these itself within ~30 days; anything older is yours to claim)
@@ -89,12 +90,30 @@ module.exports = ({ db, now, report, cogMap, eurOf, discordPost, ukId }) => {
       by.set(e.asin, o); }
     for (const o of by.values()) { const gone = o.lost - o.found + o.dmg; if (gone <= 0 || !o.first) continue; const paidU = reimbBy(o.asin, /warehouse|damaged|lost/i, o.first); const left = gone - paidU; if (left <= 0) continue;
       const age = daysSince(o.last); if (age < 30) continue; // give Amazon's own automatic reimbursement its 30 days first
-      const c = C.of(o.sku, o.asin); claims.push({ k: 'wh|' + o.asin + '|' + o.first, kind: 'warehouse', asin: o.asin, sku: o.sku, title: o.title, qty: left, cost: r2(c), owed: c != null ? r2(c * left) : null, since: o.last, ref: 'ledger ' + o.first + ' to ' + o.last, left: WINDOW - age,
+      const c = C.of(o.sku, o.asin); claims.push({ k: 'wh|' + o.asin + '|' + o.first, kind: 'warehouse', asin: o.asin, sku: o.sku, title: o.title, qty: left, before: o.first, cost: r2(c), owed: c != null ? r2(c * left) : null, since: o.last, ref: 'ledger ' + o.first + ' to ' + o.last, left: WINDOW - age,
         text: (o.asin) + (o.sku ? ' (SKU ' + o.sku + ')' : '') + ': my inventory ledger shows ' + o.lost + ' lost' + (o.dmg ? ' and ' + o.dmg + ' damaged' : '') + (o.found ? ', ' + o.found + ' found' : '') + ' in your fulfilment centres between ' + o.first + ' and ' + o.last + ', and only ' + paidU + ' reimbursed. Please reimburse the remaining ' + left + ' unit' + (left === 1 ? '' : 's') + (c != null ? ' at my sourcing cost of £' + c.toFixed(2) + ' per unit' : '') + '.' }); }
+    // the purchase orders (and their invoice PDFs) behind each claim: orders of that item placed on or before the date it went in / was lost,
+    // the SKU's own purchase day first (YYMMDD-ASIN), then the most recent before it, until the units are covered
+    let acc = {}; try { acc = Object.fromEntries(db.prepare('SELECT id, label, email FROM accounts WHERE user_id=?').all(uid).map(a => [a.id, a])); } catch (e) { }
+    let pdfQ = null; try { pdfQ = db.prepare('SELECT id FROM inv_files WHERE user_id=? AND account_id=? AND order_id=? ORDER BY idx'); } catch (e) { }
+    const ordersOf = asin => { try { return ordersOf0(asin); } catch (e) { return []; } }; const ordersOf0 = asin => db.prepare("SELECT id, account_id, order_id, order_date, items, total, currency, inv_state, promo, shipping FROM purchases WHERE user_id=? AND cancelled=0 AND COALESCE(returned,0)=0 AND items LIKE ? ORDER BY order_date DESC").all(uid, '%' + asin + '%');
+    const OC = new Map(); const ords = asin => OC.get(asin) || (OC.set(asin, ordersOf(asin)), OC.get(asin));
+    function linkInvoices(c) {
+      if (!c.asin) { c.inv = { need: c.need || c.qty, units: 0, orders: [], ready: false, why: 'No ASIN for this SKU, so its orders can\'t be matched' }; return; }
+      const skuDay = (String(c.sku || '').match(/^(\d{2})(\d{2})(\d{2})-/) || []).slice(1); const day = skuDay.length ? '20' + skuDay.join('-') : null;
+      const before = String(c.before || c.since || '').slice(0, 10) || '9999-12-31'; const need = c.need || c.qty;
+      const cand = ords(c.asin).map(p => { const it = fixItems(p).find(i => i.asin === c.asin); return it ? { p, qty: it.qty || 1 } : null; }).filter(x => x && x.p.order_date && x.p.order_date <= before)
+        .sort((a, b) => ((b.p.order_date === day) - (a.p.order_date === day)) || (a.p.order_date < b.p.order_date ? 1 : -1));
+      const out = []; let units = 0;
+      for (const x of cand) { if (units >= need) break; units += x.qty; const a = acc[x.p.account_id] || {}; const files = pdfQ ? pdfQ.all(uid, x.p.account_id, x.p.order_id).map(r => r.id) : [];
+        out.push({ orderId: x.p.order_id, date: x.p.order_date, account: a.label || '', email: a.email || '', qty: x.qty, files, state: files.length ? 'got' : (x.p.inv_state || 'missing') }); }
+      const missing = out.filter(o => !o.files.length).length;
+      c.inv = { need, units, orders: out, ready: units >= need && !missing, missing, why: !out.length ? 'No purchase of this item found on or before ' + before : units < need ? 'Orders found cover ' + units + ' of ' + need + ' units' : missing ? missing + ' invoice' + (missing === 1 ? '' : 's') + ' not collected yet' : '' };
+    }
     const topPaid = new Map(); for (const r of R) if (r.asin && r.unit > 0) topPaid.set(r.asin, Math.max(topPaid.get(r.asin) || 0, r.unit));
     for (const c of claims) { c.state = closed.get(c.k) || 'open'; if (c.since && c.left == null) c.left = WINDOW - daysSince(c.since);
       const tp = c.asin ? topPaid.get(c.asin) : null; if (c.cost != null && tp && c.cost > tp * 2.5) c.check = 'Your COG (£' + c.cost.toFixed(2) + ') is over 2.5× the most Amazon has paid for this item (£' + tp.toFixed(2) + '). Check the order quantity before claiming.';
-      if (c.kind === 'underpaid' && c.check) c.hold = true; if (c.left != null && c.left < 0) c.state = 'late'; }
+      if (c.kind === 'underpaid' && c.check) c.hold = true; if (c.left != null && c.left < 0) c.state = 'late'; if (c.state !== 'late') linkInvoices(c); }
     const open = claims.filter(c => c.state === 'open').sort((a, b) => (a.left ?? 99) - (b.left ?? 99));
     return { at: { reimb: s.reimb_at || null, ledger: s.ledger_at || null }, busy: !!s.busy, err: s.err || null, exVat: C.exVat,
       totals: { late: claims.filter(c => c.state === 'late').length, check: open.filter(c => c.check).length, paid90: r2(paid90), openOwed: r2(open.reduce((a, c) => a + (c.owed || 0), 0)), open: open.length, dueSoon: open.filter(c => c.left != null && c.left <= 7).length },

@@ -40,5 +40,20 @@ INSERT INTO sp_prices VALUES(1,'uk','B000000001',20,'261201-B000000001',NULL,NUL
   // a COG far above what Amazon pays for the item is flagged for checking
   cog.set('261201-B000000004', { sku: '261201-B000000004', asin: 'B000000004', qty: 1, gbp: 30 }); reports.GET_FBA_REIMBURSEMENTS_DATA.push({ 'approval-date': ago(2), 'reimbursement-id': 'R4', reason: 'Lost_Warehouse', sku: '261201-B000000004', asin: 'B000000004', 'amount-per-unit': '3', 'amount-total': '3', 'quantity-reimbursed-cash': '1', 'quantity-reimbursed-inventory': '0' });
   await RB.sync(1, true); const c4 = RB.view(1).claims.find(c => c.asin === 'B000000004'); chk(c4 && c4.check && /2\.5/.test(c4.check), 'COG £25 vs Amazon paid £3: flagged to check the quantity');
+  // claims link to the purchase orders (and invoice PDFs) behind them, by date
+  db.exec(`CREATE TABLE IF NOT EXISTS accounts(id TEXT, user_id INT, label TEXT, email TEXT); INSERT INTO accounts VALUES('a1',1,'Stag','testemail1@example.com');
+  CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, user_id INT, account_id TEXT, order_id TEXT, order_date TEXT, items TEXT, total REAL, currency TEXT, cancelled INT DEFAULT 0, returned INT DEFAULT 0, inv_state TEXT, promo REAL, shipping REAL);
+  CREATE TABLE IF NOT EXISTS inv_files(id INTEGER PRIMARY KEY, user_id INT, account_id TEXT, domain TEXT, order_id TEXT, idx INT, file TEXT, bytes INT, fetched_at TEXT);`);
+  const d = n => ago(n).slice(0, 10); const ins = db.prepare('INSERT INTO purchases(user_id,account_id,order_id,order_date,items,total,currency,inv_state) VALUES(1,?,?,?,?,?,?,?)');
+  ins.run('a1', '202-0000001-0000001', '2026-12-01', JSON.stringify([{ asin: 'B000000005', title: 'One', qty: 6, unitPrice: 12 }]), 72, 'GBP', 'got'); // the SKU's own day (261201-)
+  ins.run('a1', '202-0000002-0000002', d(40), JSON.stringify([{ asin: 'B000000005', title: 'One', qty: 4, unitPrice: 12 }]), 48, 'GBP', null);
+  ins.run('a1', '202-0000003-0000003', d(1), JSON.stringify([{ asin: 'B000000005', title: 'One', qty: 9, unitPrice: 12 }]), 108, 'GBP', null); // after the shipment: never used
+  db.exec("INSERT INTO inv_files(user_id,account_id,domain,order_id,idx,file) VALUES(1,'a1','uk','202-0000001-0000001',1,'a1/x.pdf')");
+  db.exec(`INSERT INTO sp_inbound VALUES(1,'FBA5','Ship 5','CLOSED','LBA4','${d(20)}',NULL,'${ago(20)}',NULL); INSERT INTO sp_inbound_items VALUES(1,'FBA5','261201-B000000005',NULL,10,9); INSERT INTO sp_inbound_events VALUES(1,'FBA5','CLOSED','${ago(5)}',NULL);`);
+  const c5 = RB.view(1).claims.find(c => c.ref === 'FBA5');
+  chk(c5 && c5.inv && c5.inv.need === 10 && c5.inv.orders[0].orderId === '202-0000001-0000001' && c5.inv.orders.length === 2 && c5.inv.units === 10, 'shipment of 10: SKU-day order (6) first, then the earlier one (4); the order after the shipment is left out');
+  chk(c5.inv.orders[0].files.length === 1 && c5.inv.orders[0].email === 'testemail1@example.com' && !c5.inv.ready && /1 invoice/.test(c5.inv.why), 'PDF linked on the collected order; not ready while one invoice is missing');
+  db.exec("INSERT INTO inv_files(user_id,account_id,domain,order_id,idx,file) VALUES(1,'a1','uk','202-0000002-0000002',1,'a1/y.pdf')");
+  chk(RB.view(1).claims.find(c => c.ref === 'FBA5').inv.ready, 'both invoices in: claim shows Invoices ready');
   console.log(ok ? 'ALL OK' : 'SOME FAILED');
 })();
