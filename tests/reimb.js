@@ -34,5 +34,11 @@ INSERT INTO sp_prices VALUES(1,'uk','B000000001',20,'261201-B000000001',NULL,NUL
   RB.close(1, sh.k, 'claimed'); const v2 = RB.view(1); chk(!v2.claims.some(c => c.k === sh.k) && v2.done.some(c => c.k === sh.k), 'marked claimed moves to Claimed');
   reports.GET_FBA_REIMBURSEMENTS_DATA.push({ 'approval-date': ago(1), 'reimbursement-id': 'R3', reason: 'Lost_Inbound', sku: '261201-B000000001', asin: 'B000000001', 'amount-per-unit': '10', 'amount-total': '20', 'quantity-reimbursed-cash': '2', 'quantity-reimbursed-inventory': '0' });
   await RB.sync(1, true); const v3 = RB.view(1); chk(!v3.claims.some(c => c.kind === 'shipment') && !v3.done.some(c => c.kind === 'shipment'), 'Amazon pays the shipment shortfall: it drops out completely');
+  // an old shipment closed before the hub watched it: counted from its creation date, so it lands in Too late, not 60 days left
+  db.exec(`INSERT INTO sp_inbound VALUES(1,'FBA9','FBA STA (09/07/2026 11:59)-LBA4','CLOSED','LBA4',NULL,NULL,'${ago(150)}',NULL); INSERT INTO sp_inbound_items VALUES(1,'FBA9','OLD-SKU',NULL,4,3);`);
+  const v4 = RB.view(1); chk(!v4.claims.some(c => c.ref === 'FBA9') && v4.late.some(c => c.ref === 'FBA9'), 'old shipment with no close date: Too late, not 60 days left');
+  // a COG far above what Amazon pays for the item is flagged for checking
+  cog.set('261201-B000000004', { sku: '261201-B000000004', asin: 'B000000004', qty: 1, gbp: 30 }); reports.GET_FBA_REIMBURSEMENTS_DATA.push({ 'approval-date': ago(2), 'reimbursement-id': 'R4', reason: 'Lost_Warehouse', sku: '261201-B000000004', asin: 'B000000004', 'amount-per-unit': '3', 'amount-total': '3', 'quantity-reimbursed-cash': '1', 'quantity-reimbursed-inventory': '0' });
+  await RB.sync(1, true); const c4 = RB.view(1).claims.find(c => c.asin === 'B000000004'); chk(c4 && c4.check && /2\.5/.test(c4.check), 'COG £25 vs Amazon paid £3: flagged to check the quantity');
   console.log(ok ? 'ALL OK' : 'SOME FAILED');
 })();

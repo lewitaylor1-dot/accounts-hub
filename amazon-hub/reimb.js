@@ -52,8 +52,10 @@ module.exports = ({ db, now, report, cogMap, eurOf, discordPost, ukId }) => {
   function costs(uid) {
     const vat = (db.prepare('SELECT vat_reg FROM settings WHERE user_id=?').get(uid) || {}).vat_reg; const exVat = vat == null || !!vat;
     const bySku = new Map(), byAsin = new Map();
-    try { for (const e of cogMap(db, uid, eurOf(uid)).values()) { if (!e.qty) continue; const u = e.gbp / e.qty / (exVat ? 1.2 : 1); bySku.set(e.sku, u);
-      const a = byAsin.get(e.asin) || { g: 0, q: 0 }; a.g += e.gbp / (exVat ? 1.2 : 1); a.q += e.qty; byAsin.set(e.asin, a); } } catch (e) { }
+    let sent = new Map(); try { for (const r of db.prepare("SELECT i.sku, SUM(i.shipped) n FROM sp_inbound_items i JOIN sp_inbound s ON s.user_id=i.user_id AND s.shipment_id=i.shipment_id WHERE i.user_id=? AND s.status NOT IN ('WORKING','CANCELLED','DELETED') GROUP BY i.sku").all(uid)) sent.set(r.sku, r.n || 0); } catch (e) { }
+    try { for (const e of cogMap(db, uid, eurOf(uid)).values()) { if (!e.qty) continue; const q = Math.max(e.qty, sent.get(e.sku) || 0); // an order read as 1 unit that you shipped in as 6 is 6 units
+      const u = e.gbp / q / (exVat ? 1.2 : 1); bySku.set(e.sku, u);
+      const a = byAsin.get(e.asin) || { g: 0, q: 0 }; a.g += e.gbp / (exVat ? 1.2 : 1); a.q += q; byAsin.set(e.asin, a); } } catch (e) { }
     return { exVat, of: (sku, asin) => bySku.get(sku) ?? (byAsin.get(asin) ? byAsin.get(asin).g / byAsin.get(asin).q : null) };
   }
   const r2 = x => x == null ? null : Math.round(x * 100) / 100;
@@ -72,9 +74,10 @@ module.exports = ({ db, now, report, cogMap, eurOf, discordPost, ukId }) => {
     const reimbBy = (asin, reasonRe, sinceDay) => R.filter(r => r.asin === asin && reasonRe.test(r.reason || '') && (!sinceDay || r.approval >= sinceDay)).reduce((a, r) => a + (r.qty_cash || 0) + (r.qty_inv || 0), 0);
     // 2) shipments: units sent but not received, once Amazon has closed the shipment (or it's been receiving 30+ days)
     try {
-      const S = db.prepare("SELECT i.shipment_id, i.sku, i.shipped, i.received, s.status, s.name, (SELECT MIN(at) FROM sp_inbound_events e WHERE e.user_id=s.user_id AND e.shipment_id=s.shipment_id AND e.status IN ('CLOSED')) AS closed_at, (SELECT MIN(at) FROM sp_inbound_events e WHERE e.user_id=s.user_id AND e.shipment_id=s.shipment_id AND e.status='RECEIVING') AS recv_at FROM sp_inbound_items i JOIN sp_inbound s ON s.user_id=i.user_id AND s.shipment_id=i.shipment_id WHERE i.user_id=? AND i.shipped > COALESCE(i.received, 0) AND i.received IS NOT NULL").all(uid);
-      const asinOf = sku => (db.prepare('SELECT asin FROM sp_prices WHERE user_id=? AND sku=?').get(uid, sku) || {}).asin || (String(sku).match(/B0[A-Z0-9]{8}|\b\d{9}[\dX]\b/) || [null])[0];
-      for (const x of S) { const from = x.closed_at || x.recv_at; const age = daysSince(from); const done = x.status === 'CLOSED' || (x.recv_at && daysSince(x.recv_at) >= 30); if (!done) continue;
+      const S = db.prepare("SELECT i.shipment_id, i.sku, i.shipped, i.received, s.status, s.name, s.name_day, s.first_seen, (SELECT MIN(at) FROM sp_inbound_events e WHERE e.user_id=s.user_id AND e.shipment_id=s.shipment_id AND e.status IN ('CLOSED')) AS closed_at, (SELECT MIN(at) FROM sp_inbound_events e WHERE e.user_id=s.user_id AND e.shipment_id=s.shipment_id AND e.status='RECEIVING') AS recv_at FROM sp_inbound_items i JOIN sp_inbound s ON s.user_id=i.user_id AND s.shipment_id=i.shipment_id WHERE i.user_id=? AND i.shipped > COALESCE(i.received, 0) AND i.received IS NOT NULL").all(uid);
+      const asinOf = sku => (db.prepare('SELECT asin FROM sp_prices WHERE user_id=? AND sku=?').get(uid, sku) || {}).asin || (() => { try { return (db.prepare('SELECT asin FROM sp_listings WHERE user_id=? AND sku=? AND asin IS NOT NULL').get(uid, sku) || {}).asin; } catch (e) { return null; } })() || (String(sku).match(/B0[A-Z0-9]{8}|\b\d{9}[\dX]\b/) || [null])[0];
+      for (const x of S) { const made = x.name_day || (String(x.name || '').match(/\((\d\d)\/(\d\d)\/(\d{4})/) || []).slice(1).reverse().join('-') || x.first_seen; // closed before the hub watched it: count from when it was created + 14 days (the earliest it could have closed)
+        const from = x.closed_at || x.recv_at || (made ? new Date(Date.parse(String(made).slice(0, 10)) + 14 * 864e5).toISOString() : null); const age = daysSince(from); const done = x.status === 'CLOSED' || (x.recv_at && daysSince(x.recv_at) >= 30); if (!done) continue;
         const gap = x.shipped - x.received; const asin = asinOf(x.sku); const back = asin ? Math.min(gap, reimbBy(asin, /inbound/i, from && from.slice(0, 10))) : 0; const left = gap - back; if (left <= 0) continue;
         const c = C.of(x.sku, asin); claims.push({ k: 'ship|' + x.shipment_id + '|' + x.sku, kind: 'shipment', asin, sku: x.sku, title: x.name, qty: left, cost: r2(c), owed: c != null ? r2(c * left) : null, since: from, ref: x.shipment_id, left: WINDOW - age,
           text: 'Shipment ' + x.shipment_id + ': I sent ' + x.shipped + ' x SKU ' + x.sku + (asin ? ' (' + asin + ')' : '') + ' and ' + x.received + ' were received, so ' + left + ' unit' + (left === 1 ? ' is' : 's are') + ' missing. Please investigate and reimburse. Proof of delivery and invoice attached.' }); }
@@ -88,11 +91,14 @@ module.exports = ({ db, now, report, cogMap, eurOf, discordPost, ukId }) => {
       const age = daysSince(o.last); if (age < 30) continue; // give Amazon's own automatic reimbursement its 30 days first
       const c = C.of(o.sku, o.asin); claims.push({ k: 'wh|' + o.asin + '|' + o.first, kind: 'warehouse', asin: o.asin, sku: o.sku, title: o.title, qty: left, cost: r2(c), owed: c != null ? r2(c * left) : null, since: o.last, ref: 'ledger ' + o.first + ' to ' + o.last, left: WINDOW - age,
         text: (o.asin) + (o.sku ? ' (SKU ' + o.sku + ')' : '') + ': my inventory ledger shows ' + o.lost + ' lost' + (o.dmg ? ' and ' + o.dmg + ' damaged' : '') + (o.found ? ', ' + o.found + ' found' : '') + ' in your fulfilment centres between ' + o.first + ' and ' + o.last + ', and only ' + paidU + ' reimbursed. Please reimburse the remaining ' + left + ' unit' + (left === 1 ? '' : 's') + (c != null ? ' at my sourcing cost of £' + c.toFixed(2) + ' per unit' : '') + '.' }); }
-    for (const c of claims) { c.state = closed.get(c.k) || 'open'; if (c.since && c.left == null) c.left = WINDOW - daysSince(c.since); }
+    const topPaid = new Map(); for (const r of R) if (r.asin && r.unit > 0) topPaid.set(r.asin, Math.max(topPaid.get(r.asin) || 0, r.unit));
+    for (const c of claims) { c.state = closed.get(c.k) || 'open'; if (c.since && c.left == null) c.left = WINDOW - daysSince(c.since);
+      const tp = c.asin ? topPaid.get(c.asin) : null; if (c.cost != null && tp && c.cost > tp * 2.5) c.check = 'Your COG (£' + c.cost.toFixed(2) + ') is over 2.5× the most Amazon has paid for this item (£' + tp.toFixed(2) + '). Check the order quantity before claiming.';
+      if (c.kind === 'underpaid' && c.check) c.hold = true; if (c.left != null && c.left < 0) c.state = 'late'; }
     const open = claims.filter(c => c.state === 'open').sort((a, b) => (a.left ?? 99) - (b.left ?? 99));
     return { at: { reimb: s.reimb_at || null, ledger: s.ledger_at || null }, busy: !!s.busy, err: s.err || null, exVat: C.exVat,
-      totals: { paid90: r2(paid90), openOwed: r2(open.reduce((a, c) => a + (c.owed || 0), 0)), open: open.length, dueSoon: open.filter(c => c.left != null && c.left <= 7).length },
-      claims: open, done: claims.filter(c => c.state !== 'open').slice(0, 100), paid: paidRows };
+      totals: { late: claims.filter(c => c.state === 'late').length, check: open.filter(c => c.check).length, paid90: r2(paid90), openOwed: r2(open.reduce((a, c) => a + (c.owed || 0), 0)), open: open.length, dueSoon: open.filter(c => c.left != null && c.left <= 7).length },
+      claims: open, late: claims.filter(c => c.state === 'late'), done: claims.filter(c => c.state !== 'open' && c.state !== 'late').slice(0, 100), paid: paidRows };
   }
   function close(uid, k, state) { if (!['claimed', 'ignored', 'open'].includes(state)) throw new Error('Unknown state');
     if (state === 'open') db.prepare('DELETE FROM rb_close WHERE user_id=? AND k=?').run(uid, k); else db.prepare('INSERT OR REPLACE INTO rb_close(user_id,k,state,at) VALUES(?,?,?,?)').run(uid, String(k).slice(0, 200), state, now()); return { ok: true }; }
