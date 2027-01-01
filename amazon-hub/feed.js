@@ -177,14 +177,20 @@ CREATE TABLE IF NOT EXISTS feed_clears(user_id INTEGER NOT NULL REFERENCES users
   }
   // what the Discount profile checks each run: one user's watched items, items with a delivery that can still be changed first
   const rotate = new Map();
-  function amazonWatch(userId, max = 100) {
+  // shard = [i, n]: with n Discount profiles running the watch, each takes its own share of the ASINs (the same ones every lap), so a lap is n times shorter
+  const shardOf = asin => { let h = 0; for (const ch of String(asin)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
+  function amazonWatch(userId, max = 100, shard = [0, 1]) {
+    const [si, sn] = shard; if (sn > 1) { const mine = x => shardOf(x.asin) % sn === si; const all = amazonWatchAll(userId, max * sn, 60 * sn, userId + '|' + si + '/' + sn); return all.filter(mine); }
+    return amazonWatchAll(userId, max, 60, userId);
+  }
+  function amazonWatchAll(userId, max, turnN, rkey) {
     ensure(); const out = [];
     for (const [k, l] of watch) { const mine = l.filter(x => x.userId === userId); if (!mine.length) continue; const [asin, domain] = k.split('|'); out.push({ asin, domain, pending: mine.some(x => !x.recent) }); }
     // open deliveries every lap; everything else you've bought on S&S (for BUY AGAIN) a batch of 60 per lap, in turn, so the lap stays quick
     const pend = out.filter(x => x.pending).sort((a, b) => a.asin.localeCompare(b.asin)); const rest = out.filter(x => !x.pending).sort((a, b) => a.asin.localeCompare(b.asin));
-    const off = (rotate.get(userId) || 0) % Math.max(1, rest.length); rotate.set(userId, off + 60);
-    const turn = rest.length <= 60 ? rest : rest.slice(off, off + 60).concat(off + 60 > rest.length ? rest.slice(0, off + 60 - rest.length) : []);
-    return pend.slice(0, max).concat(turn).slice(0, Math.max(max, pend.length + 60)).map(({ asin, domain }) => ({ asin, domain }));
+    const off = (rotate.get(rkey) || 0) % Math.max(1, rest.length); rotate.set(rkey, off + turnN);
+    const turn = rest.length <= turnN ? rest : rest.slice(off, off + turnN).concat(off + turnN > rest.length ? rest.slice(0, off + turnN - rest.length) : []);
+    return pend.slice(0, max).concat(turn).slice(0, Math.max(max, pend.length + turnN)).map(({ asin, domain }) => ({ asin, domain }));
   }
   // the Discount profile's readings of Amazon's own offer: any change is flagged (any price drop or rise, a promotion appearing,
   // changing or ending, the per-customer limit changing, Amazon going out of stock or coming back). Only Amazon's own offer counts.

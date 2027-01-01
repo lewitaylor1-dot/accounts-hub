@@ -600,7 +600,7 @@ async function watchLoop() {
     await log('Amazon watch started');
     for (;;) {
       const c = await cfg(); if (!c.token || c.key !== 'portal' || c.amazonWatch === false) break;
-      let r; try { r = await hub('/api/amazon-watch/results'); } catch (e) { await sleepMs(60000); continue; }
+      let r; try { r = await hub('/api/amazon-watch/results?i=' + encodeURIComponent(await installId())); } catch (e) { await sleepMs(60000); continue; }
       const list = (r && r.list) || []; const pace = Array.isArray(r && r.pace) ? r.pace : [5000, 9000];
       if (!list.length) { await close(); await sleepMs(5 * 60000); continue; }
       let blocked = false;
@@ -623,7 +623,7 @@ async function watchLoop() {
         await chrome.storage.session.set({ watchBeat: Date.now() });
         await jitter(pace[0], pace[1]);
       }
-      laps++; if (laps % 10 === 1) await log('Amazon watch: lap ' + laps + ' done (' + list.length + ' items)');
+      laps++; if (laps % 10 === 1) await log('Amazon watch: lap ' + laps + ' done (' + list.length + ' items' + (r && r.of > 1 ? ', loop ' + r.loop + ' of ' + r.of : '') + ')');
       if (blocked) { await log('Amazon showed a robot check; the Amazon watch pauses for 20 minutes'); await close(); await sleepMs(20 * 60000); }
     }
   } catch (e) { await log('Amazon watch stopped: ' + (e.message || e)); }
