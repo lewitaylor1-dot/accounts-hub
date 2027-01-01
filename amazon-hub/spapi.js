@@ -617,5 +617,5 @@ CREATE TABLE IF NOT EXISTS sp_uploads(id INTEGER PRIMARY KEY, user_id INTEGER NO
     return { mkt, at: c.last_ok, items: out };
   }
 
-  return { restricted, offerSellers, syncRemovals, postRemovals, sheetRemovals, catalog, offerCount, syncInbound, inboundStatus, setOnInbound: f => { onInbound = f; }, nameDay, fees, skuMap, inspect, refix, DG, saveCreds, forget, test, sync: syncLater, syncNow: sync, tick, view, needs, setPrice, skip, buyBox, offers, stockMap, MKT };
+  return { report, restricted, offerSellers, syncRemovals, postRemovals, sheetRemovals, catalog, offerCount, syncInbound, inboundStatus, setOnInbound: f => { onInbound = f; }, nameDay, fees, skuMap, inspect, refix, DG, saveCreds, forget, test, sync: syncLater, syncNow: sync, tick, view, needs, setPrice, skip, buyBox, offers, stockMap, MKT };
 };

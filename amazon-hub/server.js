@@ -20,8 +20,12 @@ setInterval(() => { try { if (db.prepare("SELECT 1 FROM sqlite_master WHERE name
 setInterval(() => { try { if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='deal_rules'").get()) deals().reviewTick().catch(e => console.error('deal review', e.message)); } catch (e) { } }, 10 * 60e3); // Keepa catch-up + Claude second look on held deals
 setInterval(() => { try { if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='deal_rules'").get()) deals().ghTick().catch(e => console.error('github leads', e.message)); } catch (e) { } }, 30 * 60e3); // overnight leads from your GitHub repo // your monitor channels, read once a minute
 let SECU_ = null; const SECU = () => SECU_ || (SECU_ = require('./secure.js')({ dataDir: CFG.dataDir })); // encrypted keys, safe outbound addresses, backup encryption
+let RB_ = null; const rb = () => RB_ || (sp(), RB_ = require('./reimb.js')({ db, now, discordPost, report: (u, t, m, x) => sp().report(u, t, m, x), cogMap: COG.cogMap, eurOf, ukId: sp().MKT.uk.id })); // Reimbursements
 let SW_ = null; const sw = () => SW_ || (sp(), SW_ = require('./stockwatch.js')({ db, now, discordPost, buyBox: (u, m, a) => sp().buyBox(u, m, a), cogOf: u => COG.cogMap(db, u, eurOf(u)) })); // Shipments tab + stock alerts (from the SP-API sync)
 setInterval(() => { if (SW_ || db.prepare('SELECT 1 FROM sqlite_master WHERE name=\'sp_creds\'').get()) sw().tick().catch(e => console.error('stockwatch', e.message)); }, 10 * 60e3).unref();
+setInterval(async () => { try { if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='sp_creds'").get()) return; // Reimbursements: Amazon's reports once a day, a Discord summary once a week
+  for (const r of db.prepare("SELECT c.user_id, s.discord_url FROM sp_creds c LEFT JOIN settings s ON s.user_id=c.user_id WHERE c.refresh_enc IS NOT NULL").all()) { await rb().sync(r.user_id).catch(e => console.error('reimb', e.message)); await rb().weekly(r.user_id, r.discord_url).catch(() => {}); }
+} catch (e) { } }, 60 * 60e3).unref();
 setInterval(async () => { try { if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='mon_items'").get()) return; for (const r of db.prepare('SELECT DISTINCT user_id FROM mon_items WHERE in_file=1').all()) await mon().gatePass(r.user_id).catch(e => console.error('monitors gating', e.message)); } catch (e) { } }, 10 * 60e3).unref(); // gated check for Monitors items, 20 ASINs a pass
 let TRK_ = null; const tracking = () => TRK_ || (sell(), TRK_ = require('./tracking.js')({ db, now })); /* sell() first: it owns the sell_actions table */ // Tracking tab: parcels per order, read by HubAIO through the sell_actions queue
 let DEALS = null; const deals = () => DEALS || (DEALS = require('./deals.js')({ db, now, sp, discordPost, secure: SECU(), onWatchlist: (u, j) => mon().importFile(u, j), onNearMiss: (u, n) => mon().addNear(u, n) }));
@@ -751,6 +755,9 @@ async function api(req, res, url) {
     const tok = 'hub_' + rand(24); db.prepare('INSERT INTO sync_tokens(user_id,hash,account_id,created_at) VALUES(?,?,?,?)').run(user.id, sha(tok), acct, now()); // HubAIO only accepts codes whose token starts hub_
     return send(res, 200, { token: tok, key: 'sourcing' }); }
   if (p === '/api/monitors/import' && m === 'POST') { deals().ghTick().catch(() => { }); return send(res, 200, { ok: true }); }
+  if (p === '/api/reimb' && m === 'GET') { if (user.va) return fail(res, 403, 'Not for VA logins'); return send(res, 200, rb().view(user.id)); }
+  if (p === '/api/reimb/sync' && m === 'POST') { if (user.va) return fail(res, 403, 'Not for VA logins'); rb().sync(user.id, true).catch(() => {}); return send(res, 200, { ok: true, started: true }); }
+  if (p === '/api/reimb/close' && m === 'POST') { if (user.va) return fail(res, 403, 'Not for VA logins'); const b = await readJson(req); try { return send(res, 200, rb().close(user.id, str(b.k, 200), str(b.state, 10))); } catch (e) { return fail(res, 400, e.message); } }
   if (p === '/api/shipments' && m === 'GET') { let st = {}; try { st = sp().inboundStatus(user.id); } catch (e) { } return send(res, 200, { status: st, shipments: sw().shipments(user.id) }); }
   if (p === '/api/stockwatch' && m === 'GET') { sw().seenHost(user.id, req.headers['x-forwarded-host'] || req.headers.host); return send(res, 200, sw().stockView(user.id)); }
   if (p === '/api/stockwatch/snooze' && m === 'POST') { const b = await readJson(req); try { return send(res, 200, sw().snooze(user.id, b)); } catch (e) { return fail(res, 400, e.message); } }

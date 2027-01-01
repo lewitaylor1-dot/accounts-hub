@@ -31,7 +31,7 @@ const ICON = {
   codes: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M9 15.5h.01M12 15.5h.01M15 15.5h.01" stroke-width="2.4"/></svg>',
   accounts: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>'
 };
-const HUB_VERSION = '13.6.2'; const EXT_VERSION = '2.21.17'; // the HubAIO zip this hub hands out
+const HUB_VERSION = '13.7.0'; const EXT_VERSION = '2.21.17'; // the HubAIO zip this hub hands out
 const verLt = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
 const extDl = (cls, label) => '<a class="' + (cls || 'btn small') + '" href="/downloads/HubAIO.zip" download="HubAIO-' + EXT_VERSION + '.zip">' + (label || 'Download HubAIO ' + EXT_VERSION) + '</a>';
 const THEME = { get() { try { return localStorage.getItem('hubTheme') === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }, apply(t) { document.documentElement.dataset.theme = t; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'light' ? '#ffffff' : '#12151c'; }, set(t) { try { localStorage.setItem('hubTheme', t); } catch (e) {} this.apply(t); } };
@@ -42,7 +42,7 @@ const VIEWS = [
   // every other page sits in the sidebar under its group, and in the tabs across the top of its group's pages
   { id: 'calendar', label: 'Calendar', hidden: true }, { id: 'codes', label: 'Delivery codes', hidden: true },
   { id: 'purchases', label: 'Amazon orders', hidden: true }, { id: 'alerts', label: 'Price alerts', hidden: true }, { id: 'spend', label: 'Spend', hidden: true }, { id: 'invoices', label: 'Amazon invoices', hidden: true },
-  { id: 'tracking', label: 'Tracking', hidden: true }, { id: 'shipments', label: 'Shipments', hidden: true }, { id: 'monitors', label: 'Monitors', hidden: true }, { id: 'stockwatch', label: 'Stock health', hidden: true }, { id: 'mout', hidden: true }, { id: 'morders', hidden: true }, { id: 'minv', hidden: true },
+  { id: 'tracking', label: 'Tracking', hidden: true }, { id: 'shipments', label: 'Shipments', hidden: true }, { id: 'reimb', label: 'Reimbursements', hidden: true }, { id: 'monitors', label: 'Monitors', hidden: true }, { id: 'stockwatch', label: 'Stock health', hidden: true }, { id: 'mout', hidden: true }, { id: 'morders', hidden: true }, { id: 'minv', hidden: true },
   { id: 'listings', label: 'Listings', hidden: true }, { id: 'stk', label: 'STK COG', hidden: true }, { id: 'journey', label: 'Stock journey', hidden: true }, { id: 'prepsheet', label: 'Send to Prep tab', hidden: true },
   { id: 'accounts', label: 'Account setup', hidden: true }, { id: 'emails', label: 'Mailboxes & clean-up', hidden: true }, { id: 'status', label: 'System status', hidden: true },
   { id: 'mover', label: 'Business overview', hidden: true }, { id: 'rebuy', label: 'Re-buy watcher', hidden: true }, { id: 'deals', label: 'Deals found', hidden: true }, { id: 'selling', label: 'Selling review', hidden: true }, { id: 'guide', label: 'How to use', hidden: true },
@@ -51,7 +51,7 @@ const VIEWS = [
 const TABSETS = {
   sns: [['sns', 'Accounts & S&S'], ['purchases', 'Orders'], ['alerts', 'Price alerts'], ['codes', 'Delivery codes'], ['calendar', 'Calendar'], ['selling', 'Sub canceller'], ['tracking', 'Tracking']],
   oa: [['oa', 'Buys & past leads'], ['rebuy', 'Re-buys'], ['deals', 'Deals found'], ['monitors', 'Monitors'], ['mout', 'Shop deliveries'], ['morders', 'Shop orders'], ['minv', 'Receipts']],
-  prep: [['prep', 'Prep run'], ['listings', 'Listings'], ['stockwatch', 'Stock health'], ['shipments', 'Shipments'], ['stk', 'STK COG'], ['journey', 'Stock journey'], ['prepsheet', 'Send to Prep tab']],
+  prep: [['prep', 'Prep run'], ['listings', 'Listings'], ['stockwatch', 'Stock health'], ['shipments', 'Shipments'], ['reimb', 'Reimbursements'], ['stk', 'STK COG'], ['journey', 'Stock journey'], ['prepsheet', 'Send to Prep tab']],
   spend: [['spend', 'Spend by card'], ['invoices', 'Invoices'], ['mover', 'Overview']],
   settings: [['settings', 'Settings'], ['accounts', 'Account setup'], ['emails', 'Mailboxes & clean-up'], ['status', 'System status'], ['guide', 'How to use']],
 };
@@ -62,7 +62,7 @@ const DIRECTORY = [
   [null, [['today', 'Today']]],
   ['Amazon', [['sns', 'Accounts & S&S'], ['purchases', 'Orders'], ['alerts', 'Price alerts'], ['codes', 'Delivery codes'], ['calendar', 'Calendar'], ['selling', 'Sub canceller'], ['tracking', 'Tracking']]],
   ['OA', [['oa', 'Buys & past leads'], ['rebuy', 'Re-buys'], ['deals', 'Deals found'], ['monitors', 'Monitors'], ['mout', 'Shop deliveries'], ['morders', 'Shop orders'], ['minv', 'Receipts']]],
-  ['Stock', [['prep', 'Prep run'], ['listings', 'Listings'], ['stockwatch', 'Stock health'], ['shipments', 'Shipments'], ['stk', 'STK COG'], ['journey', 'Stock journey']]],
+  ['Stock', [['prep', 'Prep run'], ['listings', 'Listings'], ['stockwatch', 'Stock health'], ['shipments', 'Shipments'], ['reimb', 'Reimbursements'], ['stk', 'STK COG'], ['journey', 'Stock journey']]],
   ['Money', [['spend', 'Spend by card'], ['invoices', 'Invoices'], ['mover', 'Overview']]],
 ];
 const DIR_FOOT = [['settings', 'Settings'], ['status', 'System status']];
@@ -1043,7 +1043,7 @@ function render() {
   if (S.me && S.me.va) UI.view = 'deals';
   const P = $('page'); P.classList.toggle('wide', UI.view !== 'guide'); // tables use the whole screen; the guide stays at reading width
   if (!S.loaded) { P.innerHTML = S.offline ? '<div class="banner">Can\'t reach the server right now. Your data will reappear when the connection comes back.</div>' : '<div class="dim">Loading…</div>'; return; }
-  const v = { monitors: viewMonitors, shipments: viewShipments, stockwatch: viewStockwatch, tracking: viewTracking, settings: viewSettings, journey: viewJourney, status: viewStatus, mover: viewMover, emails: viewEmails, morders: viewMorders, minv: viewMinv, mout: viewMout, today: viewToday, purchases: viewPurchases, sns: viewSns, spend: viewSpend, accounts: viewAccounts, guide: viewGuide, codes: viewCodes, prep: viewPrepRun, prepsheet: viewPrep, calendar: viewCalendar, alerts: viewAlerts, oa: viewOA, rebuy: viewRebuy, deals: viewDeals, selling: viewSelling, listings: viewListings, stk: viewStk, invoices: viewInvoices }[UI.view] || viewToday;
+  const v = { monitors: viewMonitors, shipments: viewShipments, reimb: viewReimb, stockwatch: viewStockwatch, tracking: viewTracking, settings: viewSettings, journey: viewJourney, status: viewStatus, mover: viewMover, emails: viewEmails, morders: viewMorders, minv: viewMinv, mout: viewMout, today: viewToday, purchases: viewPurchases, sns: viewSns, spend: viewSpend, accounts: viewAccounts, guide: viewGuide, codes: viewCodes, prep: viewPrepRun, prepsheet: viewPrep, calendar: viewCalendar, alerts: viewAlerts, oa: viewOA, rebuy: viewRebuy, deals: viewDeals, selling: viewSelling, listings: viewListings, stk: viewStk, invoices: viewInvoices }[UI.view] || viewToday;
   const ts = S.me && S.me.va ? null : TABSETS[PARENT[UI.view]]; /* a VA login gets Deals found only: no tabs to other pages */ const tabsHtml = ts ? '<div class="seg page-tabs" role="tablist">' + ts.map(([id, l]) => '<button type="button" role="tab" aria-selected="' + (UI.view === id) + '" data-view="' + id + '">' + l + tabCount(id) + '</button>').join('') + '</div>' : '';
   const html = (S.offline ? '<div class="banner">Connection lost. Showing the last data loaded.</div>' : '') + tabsHtml + v();
   if (html !== UI.lastHtml) { // a background refresh with nothing new leaves the page exactly as it is
@@ -3936,6 +3936,28 @@ function viewMonitors() {
     '<section class="panel"><div class="panel-bd">' + (!D ? '<p class="dim">Loading…</p>' : D.error ? '<p class="hot-t">' + esc(D.error) + '</p>' : '<p style="margin:0">To do <b>' + (c.todo || 0) + '</b> · Added <b>' + (c.added || 0) + '</b> · Problem <b>' + (c.problem || 0) + '</b>' + (D.importedAt ? ' <span class="dim">· watchlist read ' + fmtAgo(D.importedAt) + '</span>' : ' <span class="dim">· watchlist not read yet</span>') + '</p>') + '</div></section>';
 }
 // ---------- Shipments: every FBA inbound shipment, what's in it, and when it was created, shipped and received at Amazon ----------
+// ---------- Reimbursements: what Amazon owes you, found from your own Amazon reports ----------
+const RBS = { data: null, busy: false, at: 0, tab: 'claims' };
+async function rbLoad(force) { if (RBS.busy || (!force && Date.now() - RBS.at < 60000)) return; RBS.busy = true; RBS.at = Date.now(); try { RBS.data = await api('GET', '/api/reimb'); RBS.err = null; } catch (e) { RBS.err = e.message; } RBS.busy = false; if (UI.view === 'reimb') render(); }
+function viewReimb() {
+  if (!RBS.data) { rbLoad(); return '<div class="page-head"><h1 class="page-title">Reimbursements</h1></div><p class="dim">' + (RBS.err ? esc(RBS.err) : 'Loading…') + '</p>'; } rbLoad();
+  const d = RBS.data, T = d.totals || {}; const g = v => v == null ? '–' : gbp2(v);
+  const kindL = { shipment: 'Shipment short', warehouse: 'Lost / damaged at Amazon', underpaid: 'Paid below your cost' };
+  const head = '<div class="page-head"><div><h1 class="page-title">Reimbursements</h1><p class="dim" style="margin:6px 0 0;max-width:720px">Found automatically from your Amazon reports every day: units missing from shipments, units Amazon lost or damaged and hasn\'t paid for, and reimbursements paid below your sourcing cost' + (d.exVat ? ' (ex VAT)' : '') + '. Amazon has no way to open a claim from outside Seller Central, so each one has its claim text ready: copy it, open Seller Central, paste. Claims close themselves when Amazon pays.</p></div>' +
+    '<button type="button" class="ghost" id="rbSync"' + (d.busy ? ' disabled' : '') + '>' + (d.busy ? 'Reading Amazon\'s reports…' : 'Check now') + '</button></div>';
+  const cards = '<div class="kpis" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px">' + [['To claim', g(T.openOwed), T.open + ' item' + (T.open === 1 ? '' : 's')], ['Deadline within 7 days', String(T.dueSoon || 0), 'claim these first'], ['Paid by Amazon, last 90 days', g(T.paid90), '']].map(([l, v, s2]) => '<div class="panel" style="padding:12px 16px;min-width:180px"><div class="dim" style="font-size:12.5px">' + l + '</div><div style="font-size:22px;font-weight:600">' + v + '</div><div class="dim" style="font-size:12px">' + s2 + '</div></div>').join('') + '</div>';
+  const when = '<p class="dim" style="font-size:12.5px">Amazon\'s reports last read: reimbursements ' + (d.at.reimb ? fmtAgo(d.at.reimb) : 'not yet') + ' · inventory ledger ' + (d.at.ledger ? fmtAgo(d.at.ledger) : 'not yet') + (d.err ? ' · <span class="warn-t">' + esc(d.err) + '</span>' : '') + '</p>';
+  const tabs = '<div class="cp-chips" role="tablist" style="margin-bottom:10px">' + [['claims', 'To claim (' + (d.claims || []).length + ')'], ['done', 'Claimed / ignored (' + (d.done || []).length + ')'], ['paid', 'Paid by Amazon']].map(([k, l]) => '<button type="button" class="cp-chip' + (RBS.tab === k ? ' on' : '') + '" data-rbtab="' + k + '" aria-pressed="' + (RBS.tab === k) + '">' + l + '</button>').join('') + '</div>';
+  const claimRow = c => '<tr><td>' + esc(kindL[c.kind] || c.kind) + '<div class="dim" style="font-size:12px">' + esc(c.ref || '') + '</div></td><td>' + (c.asin ? esc(c.asin) + ' ' + copyIco(c.asin) : '') + '<div class="dim" style="font-size:12px">' + esc((c.title || '').slice(0, 60)) + '</div></td><td class="r num">' + c.qty + '</td>' +
+    '<td class="r num">' + (c.kind === 'underpaid' ? g(c.paid) + ' <span class="dim">vs</span> ' : '') + g(c.cost) + '</td><td class="r num"><b>' + g(c.owed) + '</b></td><td class="r num' + (c.left != null && c.left <= 7 ? ' warn-t' : '') + '">' + (c.left == null ? '–' : c.left <= 0 ? 'window passed' : c.left + ' days') + '</td>' +
+    '<td class="r" style="white-space:nowrap">' + (RBS.tab === 'claims' ? '<button type="button" class="small primary" data-rbclaim="' + esc(c.k) + '">Copy claim &amp; open Seller Central</button> <button type="button" class="small ghost" data-rbset="ignored" data-rbk="' + esc(c.k) + '">Ignore</button>' : '<span class="dim">' + esc(c.state) + '</span> <button type="button" class="small ghost" data-rbset="open" data-rbk="' + esc(c.k) + '">Reopen</button>') + '</td></tr>';
+  const table = list => list.length ? '<table class="tbl"><thead><tr><th>What</th><th>Item</th><th class="r">Units</th><th class="r">Your cost / unit</th><th class="r">Owed</th><th class="r">Time left</th><th></th></tr></thead><tbody>' + list.map(claimRow).join('') + '</tbody></table>' : '<p class="dim">Nothing here.</p>';
+  let body;
+  if (RBS.tab === 'paid') body = (d.paid || []).length ? '<table class="tbl"><thead><tr><th>Approved</th><th>Reason</th><th>Item</th><th class="r">Units</th><th class="r">Per unit</th><th class="r">Total</th><th>Case</th></tr></thead><tbody>' + d.paid.map(r => '<tr><td>' + esc(r.approval || '') + '</td><td>' + esc(r.reason || '') + '</td><td>' + esc(r.asin || r.sku || '') + '<div class="dim" style="font-size:12px">' + esc((r.title || '').slice(0, 60)) + '</div></td><td class="r num">' + r.qty + '</td><td class="r num">' + g(r.unit) + '</td><td class="r num">' + g(r.total) + '</td><td>' + esc(r.caseId || '') + '</td></tr>').join('') + '</tbody></table>' : '<p class="dim">No reimbursements in Amazon\'s report yet.</p>';
+  else body = table(RBS.tab === 'done' ? d.done || [] : d.claims || []);
+  return head + cards + when + tabs + '<section class="panel" style="overflow-x:auto">' + body + '</section>' +
+    '<p class="dim" style="font-size:12.5px;margin-top:10px">Lost or damaged units are only listed once Amazon has had 30 days to pay for them itself. Most claims must be opened within 60 days (Amazon UK). Your cost comes from your purchases in the hub, so keep COG right and the "paid below cost" check stays accurate.</p>';
+}
 const SHP = { data: null, busy: false, open: new Set(), filter: 'open', at: 0 };
 const shpStatus = s => { const st = String(s || '').toUpperCase(); const lab = { WORKING: 'Being created', READY_TO_SHIP: 'Ready to ship', SHIPPED: 'Shipped', IN_TRANSIT: 'In transit', DELIVERED: 'Delivered to Amazon', CHECKED_IN: 'Checked in', RECEIVING: 'Receiving', CLOSED: 'Closed', CANCELLED: 'Cancelled', DELETED: 'Deleted', ERROR: 'Error' }[st] || st.replace(/_/g, ' ').toLowerCase();
   const cls = st === 'CLOSED' ? 'ok' : /DELIVERED|CHECKED_IN|RECEIVING/.test(st) ? 'brass' : /CANCELLED|DELETED|ERROR/.test(st) ? 'crit' : ''; return '<span class="chip ' + cls + '">' + esc(lab) + '</span>'; };
@@ -3979,6 +4001,16 @@ function viewStockwatch() {
 }
 document.addEventListener('click', async e => {
   let t;
+  if (UI.view === 'reimb') {
+    const t = e.target;
+    if (t.closest('#rbSync')) { try { await api('POST', '/api/reimb/sync'); toast('Reading Amazon\'s reports. This can take a few minutes.'); RBS.data.busy = true; render(); let n = 0; const iv = setInterval(async () => { n++; await rbLoad(true); if ((RBS.data && !RBS.data.busy) || n > 40) clearInterval(iv); }, 15000); } catch (x) { toast(x.message); } return; }
+    const tb = t.closest('[data-rbtab]'); if (tb) { RBS.tab = tb.dataset.rbtab; render(); return; }
+    const cl = t.closest('[data-rbclaim]'); if (cl) { const c = (RBS.data.claims || []).find(x => x.k === cl.dataset.rbclaim); if (!c) return;
+      try { await navigator.clipboard.writeText(c.text); } catch (x) { }
+      window.open('https://sellercentral.amazon.co.uk/help/hub/support', '_blank', 'noopener');
+      try { await api('POST', '/api/reimb/close', { k: c.k, state: 'claimed' }); } catch (x) { } toast('Claim text copied: paste it into the case in Seller Central. Marked as claimed.'); await rbLoad(true); return; }
+    const sv = t.closest('[data-rbset]'); if (sv) { try { await api('POST', '/api/reimb/close', { k: sv.dataset.rbk, state: sv.dataset.rbset }); await rbLoad(true); } catch (x) { toast(x.message); } return; }
+  }
   if (UI.view === 'shipments') {
     if (e.target.closest('#shpSync')) { const b = e.target.closest('#shpSync'); b.disabled = true; b.textContent = 'Checking…'; try { const r = await api('POST', '/api/cog/inbound-sync', {}); toast(plural(r.shipments || 0, 'shipment') + ' read from Amazon'); } catch (x) { toast(x.message); } shpLoad(true); return; }
     if ((t = e.target.closest('[data-shpf]'))) { SHP.filter = t.dataset.shpf; render(); return; }
