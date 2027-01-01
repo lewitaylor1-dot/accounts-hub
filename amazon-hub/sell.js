@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS sell_actions(id INTEGER PRIMARY KEY, user_id INTEGER 
   function pendingFor(userId, accountId) {
     const t = now(); const list = db.prepare("SELECT * FROM sell_actions WHERE user_id=? AND account_id=? AND done_at IS NULL AND (run_after IS NULL OR run_after<=?) ORDER BY id LIMIT 30").all(userId, accountId, t); // jobs booked for later (the 10-minute order check) wait their turn // HubAIO only asks for more once it has reported the last lot, so anything picked up and not reported was cut short (an update, a closed profile): hand it straight back // one picked up but never reported is handed out again after 90 min (was 30: a long run could be repeated by another copy while still going)
     for (const a of list) db.prepare('UPDATE sell_actions SET picked_at=? WHERE id=?').run(t, a.id);
-    return list.map(a => ({ id: a.id, kind: a.kind, domain: a.domain, asin: a.asin, orderId: a.order_id, sid: a.sid, qty: a.qty, lock: a.lock, arrive: a.arrive, opt: a.opt || null }));
+    return list.map(a => ({ id: a.id, kind: a.kind, domain: a.domain, asin: a.asin, orderId: a.order_id, sid: a.sid, qty: a.qty, lock: a.lock, arrive: a.arrive, opt: a.opt || null, expect: (() => { try { return JSON.parse(a.info || '{}').expect || null; } catch (e) { return null; } })() }));
   }
   async function result(userId, accountId, b) {
     const a = db.prepare('SELECT * FROM sell_actions WHERE id=? AND user_id=? AND account_id=?').get(Math.trunc(+b.id), userId, accountId); if (!a) return { ok: false, error: 'Unknown action' };
@@ -164,7 +164,7 @@ CREATE TABLE IF NOT EXISTS sell_actions(id INTEGER PRIMARY KEY, user_id INTEGER 
     if (a.kind === 'sns_seller' && /unknown action/i.test(String(b.message || ''))) b.message = 'HubAIO in this profile is too old for seller switching: update it to 2.20.36 or later';
     if (a.kind === 'order_check' && !a.done_at) { const r0 = await orderChecked(userId, a, st, b); if (r0) return r0; }
     db.prepare('UPDATE sell_actions SET done_at=?, status=?, message=? WHERE id=?').run(now(), st, String(b.message || '').slice(0, 200), a.id);
-    if (a.kind === 'sns_seller' && a.opt === 'reprice' && !a.done_at && st === 'done') bookCheck(a); // 10 minutes later: read the order itself for its new total
+    if (a.kind === 'sns_seller' && a.opt === 'reprice' && !a.done_at && st === 'done') { let inf = {}; try { inf = JSON.parse(a.info || '{}') || {}; } catch (e) { } const { more, expect, ...one } = inf; void expect; for (const o of [one, ...(more || [])]) bookCheck({ ...a, info: JSON.stringify(o) }); } // 10 minutes later: read the order itself for its new total
     if (a.done_at) return { ok: true }; // already reported (and summarised) once
     if (st === 'done' || st === 'requested') { // an order shows as cancelled on the next sync; a skipped/cancelled S&S item leaves the next delivery now
       if (a.kind === 'sns_skip' || a.kind === 'sns_cancel') db.prepare('DELETE FROM sns_items WHERE account_id=? AND sid=?').run(accountId, a.sid);
@@ -182,8 +182,10 @@ CREATE TABLE IF NOT EXISTS sell_actions(id INTEGER PRIMARY KEY, user_id INTEGER 
         if (String(a.batch || '').startsWith('check|')) { await checkReport(userId, a.batch); return { ok: true }; } // an order couldn't be read: still one Confirmed report
         if (String(a.batch || '').startsWith('auto|')) { // auto-edit after a price drop: one report, and the alert is ticked off when every account worked
           const alertId = +String(a.batch).split('|')[1];
+          const subsIn = x => { const m = /(\d+) of (\d+) subscriptions switched/.exec(x.message || ''); return m ? [+m[1], +m[2]] : [x.status === 'done' ? 1 : 0, 1]; }; // one look-up job can cover several subscriptions
+          const subOk = all.reduce((t, x) => t + subsIn(x)[0], 0), subAll = all.reduce((t, x) => t + subsIn(x)[1], 0);
           if (!bad.length && autoDone) { try { autoDone(userId, alertId); } catch (e) { } }
-          await discordPost(set.discord_url, { username: 'Accounts Hub', embeds: [{ title: (bad.length ? '⚠️ ' : '✅ ') + 'Auto-edit · ' + a.asin + (a.domain !== 'uk' ? ' · ' + a.domain.toUpperCase() : '') + ': ' + ok.length + ' of ' + all.length + ' subscription' + (all.length === 1 ? '' : 's') + ' switched · ' + new Set(all.map(x => x.account_id)).size + ' account' + (new Set(all.map(x => x.account_id)).size === 1 ? '' : 's') + (bad.length ? ' · ' + bad.length + ' TO EDIT BY HAND' : ''), color: bad.length ? 0xE8B65A : 0x62C99C,
+          await discordPost(set.discord_url, { username: 'Accounts Hub', embeds: [{ title: (bad.length ? '⚠️ ' : '✅ ') + 'Auto-edit · ' + a.asin + (a.domain !== 'uk' ? ' · ' + a.domain.toUpperCase() : '') + ': ' + subOk + ' of ' + subAll + ' subscription' + (subAll === 1 ? '' : 's') + ' switched · ' + new Set(all.map(x => x.account_id)).size + ' account' + (new Set(all.map(x => x.account_id)).size === 1 ? '' : 's') + (bad.length ? ' · ' + bad.length + ' TO EDIT BY HAND' : ''), color: bad.length ? 0xE8B65A : 0x62C99C,
             description: (() => { // anything to edit by hand comes first, so it's never cut off; successful lines fill the rest of Discord's 4,000 characters
               const hand = bad.length ? '**EDIT BY HAND:**\n' + bad.map(x => '✗ ' + shortN(x) + ' · [open this subscription](https://www.amazon.' + ({ uk: 'co.uk', de: 'de', fr: 'fr', it: 'it', es: 'es' }[x.domain] || 'co.uk') + '/auto-deliveries/subscriptions/edit?subscriptionId=' + encodeURIComponent(x.sid || '') + '&editAction=changeItemCriteriaPreference&sourcePage=myd) (' + x.status.replace('_', ' ') + (x.message ? ': ' + x.message.slice(0, 100) : '') + ')').join('\n') + '\n\n' : '';
               const tail = (ok.some(x => x.info) ? '\n_New totals are read from each order 15–20 minutes after the switch (once Amazon\'s "order updating" has cleared) and sent as a "Confirmed" message._' : '') + (bad.length ? '' : '\n\nThe price-drop alert has been ticked off.');
@@ -210,7 +212,8 @@ CREATE TABLE IF NOT EXISTS sell_actions(id INTEGER PRIMARY KEY, user_id INTEGER 
   function orderLine(x) { let i = null; try { i = x.info ? JSON.parse(x.info) : null; } catch (e) { } const c = { uk: '£', de: '€', fr: '€', it: '€', es: '€' }[x.domain] || '£'; const m = v => v == null ? '?' : c + (+v).toFixed(2);
     const sw = /back to Amazon only/.test(x.message || '') ? ' · switched (flipped and back)' : ' · switched';
     if (!i || !i.orderId) return sw + sasLink(x.asin, null);
-    return ' · order ' + i.orderId + ' · qty ' + (i.qty || 1) + (i.total != null ? ' · current total ' + m(i.total) : '') + sw + sasLink(x.asin, x.domain === 'uk' ? i.cog : null); }
+    const one = o => ' · order ' + o.orderId + ' · qty ' + (o.qty || 1) + (o.total != null ? ' · current total ' + m(o.total) : '');
+    return one(i) + sw + sasLink(x.asin, x.domain === 'uk' ? i.cog : null) + (i.more || []).map(o => '\n\u2003' + one(o).slice(3) + sw).join(''); }
   const sasLink = (asin, cog) => ' · [SAS](https://sas.selleramp.com/sas/lookup?search_term=' + encodeURIComponent(asin) + (cog != null ? '&sas_cost_price=' + (+cog).toFixed(2) : '') + ')';
   // ---------- after an auto-edit: read each order once Amazon's "order updating" has cleared (15–20 minutes), again 10 and 20 minutes later if it hasn't moved ----------
   const WAITS = [17.5, 10, 10]; // first check 15–20 minutes after the switch, then about 25–30 and 35–40

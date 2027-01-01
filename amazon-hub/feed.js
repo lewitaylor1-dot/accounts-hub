@@ -616,12 +616,12 @@ CREATE TABLE IF NOT EXISTS feed_clears(user_id INTEGER NOT NULL REFERENCES users
   }
   // the orders behind one account's delivery of this item, oldest first, with what each cost per unit and its COG (the order total shared across its items by price, after promotions; EU stays in euros)
   function ordersFor(accountId, domain, asin, x) {
-    const rows = db.prepare("SELECT order_id, items, total, delivery_date FROM purchases WHERE account_id=? AND domain=? AND cancelled=0 AND COALESCE(delivered,0)=0 AND items LIKE ? ORDER BY order_date, id").all(accountId, domain, '%' + asin + '%');
+    const rows = db.prepare("SELECT order_id, items, total, delivery_date, kind FROM purchases WHERE account_id=? AND domain=? AND cancelled=0 AND COALESCE(delivered,0)=0 AND items LIKE ? ORDER BY order_date, id").all(accountId, domain, '%' + asin + '%');
     const out = [];
     for (const p of rows) { if (x.arrive && p.delivery_date && p.delivery_date !== x.arrive) continue; let it = []; try { it = JSON.parse(p.items || '[]'); } catch (e) { }
       const allP = it.length && it.every(i => i.unitPrice != null); const base = it.map(i => (allP ? +i.unitPrice : 1) * (+i.qty || 1)); const sum = base.reduce((a, b) => a + b, 0) || 1;
       it.forEach((i, n) => { if (i.asin !== asin) return; const q = +i.qty || 1; const share = p.total != null ? p.total * base[n] / sum : null; // this item's part of the order total (all of it for a one-item order)
-        out.push({ orderId: p.order_id, qty: q, was: i.unitPrice != null ? +i.unitPrice : null, total: p.total != null ? +p.total : null, share, cog: share != null ? Math.round(share / q * 100) / 100 : null }); }); }
+        out.push({ orderId: p.order_id, kind: p.kind || null, qty: q, was: i.unitPrice != null ? +i.unitPrice : null, total: p.total != null ? +p.total : null, share, cog: share != null ? Math.round(share / q * 100) / 100 : null }); }); }
     return out;
   }
   function queueAutoEdit(uid, alertId, asin, domain, accts, priceNow) {
@@ -632,15 +632,18 @@ CREATE TABLE IF NOT EXISTS feed_clears(user_id INTEGER NOT NULL REFERENCES users
     for (const x of accts) {
       if (!on.has(x.accountId) || seen.has(x.accountId)) continue; seen.add(x.accountId);
       const lock = x.until || x.lock; if (lock && lock < today) { out.late.push(x.name); continue; }
-      let sids = subsFor(x.accountId, domain, asin, x);
-      if (!sids) { if (db.prepare("SELECT COUNT(*) n FROM sns_items WHERE account_id=? AND domain=? AND asin=? AND sid NOT LIKE 'asin-%' AND (lock IS NULL OR lock>=?)").get(x.accountId, domain, asin, today).n > 1) { out.byHand.push(x.name); continue; } sids = ['find-' + asin]; } // id not known: HubAIO looks it up on Your Subscriptions by ASIN (several upcoming of it and none lines up: by hand)
-      let n = 0; const ords = ordersFor(x.accountId, domain, asin, x); let oi = 0; // orders and subscriptions paired oldest first
+      const ords = ordersFor(x.accountId, domain, asin, x).filter(o => !o.kind || o.kind === 'sns'); // one-off orders have no subscription
+      const sids = subsFor(x.accountId, domain, asin, x) || [];
+      // an order number isn't a subscription id. Fewer ids known than open orders (Amazon's delivery page often leaves them out): HubAIO also reads Your Subscriptions and switches every one of this item
+      const find = 'find-' + asin; const lookUp = !sids.length || sids.length < ords.length; if (lookUp) sids.push(find);
+      let n = 0; let oi = 0; // orders and subscriptions paired oldest first
       for (const sid of sids) {
         if (db.prepare("SELECT 1 FROM sell_actions WHERE account_id=? AND sid=? AND kind='sns_seller' AND done_at IS NULL AND created_at>?").get(x.accountId, sid, new Date(Date.now() - 6 * 3600e3).toISOString())) continue; // already waiting or under way: it runs at the latest price anyway. Once done, a further drop switches it again
         // new total: only this item's share of the order changes, by the price drop (the same S&S/promo discount applies to the lower price). COG = total ÷ quantity
         const o = ords[oi++] || null; const f = o && o.was && priceNow != null ? priceNow / o.was : null;
         const newShare = o && o.share != null && f != null ? o.share * f : null;
-        const info = o ? { orderId: o.orderId, qty: o.qty, total: o.total, share: o.share, cog: o.cog } : null; void newShare; // the order as it stands: the new total is read from Amazon 10 minutes after the switch
+        const brief = z => ({ orderId: z.orderId, qty: z.qty, total: z.total, share: z.share, cog: z.cog });
+        const info = o ? { ...brief(o), ...(sid === find ? { more: ords.slice(oi).map(brief), expect: ords.length } : {}) } : null; void newShare; // the order as it stands: the new total is read from Amazon 10 minutes after the switch
         db.prepare("INSERT INTO sell_actions(user_id,account_id,domain,kind,asin,sid,lock,arrive,batch,created_at,opt,info) VALUES(?,?,?,'sns_seller',?,?,?,?,?,?,'reprice',?)").run(uid, x.accountId, domain, asin, sid, x.lock || null, x.arrive || null, 'auto|' + alertId, t, info ? JSON.stringify(info) : null); n++;
       }
       if (n) { out.queued.push(x.name); if (!db.prepare("SELECT 1 FROM sync_requests WHERE account_id=? AND mode='actions' AND done_at IS NULL").get(x.accountId)) db.prepare("INSERT INTO sync_requests(user_id,account_id,domains,created_at,mode) VALUES(?,?,NULL,?,'actions')").run(uid, x.accountId, t); }

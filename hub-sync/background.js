@@ -781,49 +781,108 @@ async function runPortal(reason, conf) {
 // Subscribe & Save seller choice on ONE subscription (found by its id, no searching): 'only' = Amazon only, 'all' = Amazon and top-rated sellers,
 // 'reprice' (auto-edit after a price drop) = Amazon only; if it's already Amazon only, switch to top-rated, Save, then back to Amazon only and Save.
 // Every Save is checked by opening the page again and reading which option is ticked.
-async function findSub(tab, base, asin) { // the subscription id wasn't known: look it up by ASIN on Your Subscriptions (the same list the S&S count reads)
+async function findSubs(tab, base, a) { // subscription ids not known: every subscription to this ASIN on Your Subscriptions (the same list the S&S count reads)
+  let best = [], full = false, bad = null;
   for (const path of SNS_PATHS) {
     try { await nav(tab, base + path); await settle(tab); const s = await call(tab, 'snsCount', [60000]);
-      if (s && s.status && s.status !== 'ok') return { status: s.status };
-      const hits = ((s && s.list) || []).filter(x => x.asin === asin);
-      const ids = [...new Set(hits.map(x => x.sid))];
-      if (ids.length === 1) return { sid: ids[0] };
-      if (ids.length > 1) return { status: 'error', message: ids.length + ' subscriptions to ' + asin + ' on this account: switch it by hand so the right one is changed' };
-    } catch (e) { }
+      if (s && s.status && s.status !== 'ok') { bad = s.status; break; }
+      const hits = [...new Map(((s && s.list) || []).filter(x => x.asin === a.asin).map(x => [x.sid, x])).values()];
+      if (hits.length > best.length) best = hits;
+      if (s && s.listComplete) full = true;
+      if (best.length && best.length >= (a.expect || 1)) break;
+    } catch (e) { if (/no tab with id|tab was closed/i.test(String((e && e.message) || e))) throw e; }
   }
-  return { status: 'not_found', message: 'No subscription to ' + asin + ' found on Your Subscriptions' };
+  if (!best.length) return bad ? { status: bad } : { status: full ? 'not_found' : 'error', message: 'No subscription to ' + a.asin + ' found on Your Subscriptions' };
+  const same = a.arrive ? best.filter(x => x.next === a.arrive) : []; // the ones in this delivery, if they account for every order; otherwise all of them
+  return { sids: (same.length && same.length >= (a.expect || 1) ? same : best).map(x => x.sid), found: best.length };
+}
+async function setSellers(tab, base, a, did) { // one subscription by id, or (find-…) every subscription to the item. did: ids already switched in this run
+  if (a.sid && !/^(asin-|find-)/.test(String(a.sid))) { const r = await setSeller(tab, base, a); if (r.status === 'done') did.add(a.sid); return r; }
+  const f = await findSubs(tab, base, a); if (!f.sids) return { status: f.status, message: f.message || 'Couldn\'t open Your Subscriptions' };
+  let ok = 0, flipped = false; const bad = []; let stop = null; const todo = f.sids.filter(x => !did.has(x)); // the rest were switched by id a moment ago and have their own line in the report
+  for (const sid of todo) {
+    if (stopNow) { bad.push('stopped'); break; }
+    const r = await setSeller(tab, base, { ...a, sid }); lastProgress = Date.now();
+    if (r.status === 'done') { ok++; did.add(sid); if (/back to Amazon only/.test(r.message || '')) flipped = true; } else bad.push(r.message || r.status);
+    if (['signed_out', 'blocked'].includes(r.status)) { stop = r.status; break; }
+    await jitter(1500, 3000);
+  }
+  const head = ok + ' of ' + todo.length + ' subscriptions switched';
+  if (bad.length) return { status: stop || 'unconfirmed', message: (bad.find(m => /TOP-RATED/.test(m)) || bad[0]).slice(0, 130) + ' · ' + head };
+  if (a.expect && f.sids.length < a.expect) return { status: 'unconfirmed', message: head + ', but ' + a.expect + ' orders are open: Your Subscriptions only showed ' + f.found };
+  return { status: 'done', message: head + (flipped ? ' (top-rated, then back to Amazon only)' : '') };
 }
 async function setSeller(tab, base, a) {
-  if (!a.sid || /^(asin-|find-)/.test(String(a.sid))) { // auto-edit queued it without an id: find it first
-    const f = await findSub(tab, base, a.asin); if (!f.sid) return { status: f.status || 'not_found', message: f.message || 'Subscription not found' };
-    a.sid = f.sid; a.foundSid = f.sid;
-  }
   const url = base + '/auto-deliveries/subscriptions/edit?clientName=mydHub&enableMydExperience=1&subscriptionId=' + encodeURIComponent(a.sid || '') + '&editAction=changeItemCriteriaPreference&sourcePage=myd';
   const NAME = { existingSeller: 'Amazon only', bestOffer: 'Amazon and top-rated sellers' };
   const run = async (func, args = []) => { const [x] = await chrome.scripting.executeScript({ target: { tabId: tab }, func, args }); return x && x.result; };
-  const read = async () => { await nav(tab, url); await settle(tab); await jitter(800, 1400);
-    return run(() => { const t = (document.title || '') + ' ' + location.pathname;
-      if (/\/ap\/signin|\/ax\/claim/.test(location.pathname)) return { found: false, why: 'signed_out' };
-      if (/robot|captcha/i.test(t) || document.querySelector('form[action*="validateCaptcha"]')) return { found: false, why: 'blocked' };
-      const f = document.querySelector('#seller-preference-form'); if (!f) return { found: false, why: 'not_found' };
-      const c = f.querySelector('input[name="allowSwitching"]:checked'); return { found: true, cur: c ? c.value : null }; }); };
-  const save = v => run(v => { const f = document.querySelector('#seller-preference-form'); if (!f) return { ok: false, why: 'the seller choice went away' };
-    const r = f.querySelector('input[name="allowSwitching"][value="' + v + '"]'); if (!r) return { ok: false, why: 'no "' + v + '" option' }; r.click();
-    const b = f.querySelector('#saveMerchantChanges input, #saveMerchantChanges button, input[aria-labelledby="saveMerchantChanges-announce"]'); if (!b) return { ok: false, why: 'no Save button' }; b.click(); return { ok: true }; }, [v]);
+  const tabGone = e => /no tab with id|tab was closed/i.test(String((e && e.message) || e)); // runActions does the job again in a fresh tab
+  const look = () => run(() => { const t = (document.title || '') + ' ' + location.pathname;
+    if (/\/ap\/signin|\/ax\/claim/.test(location.pathname)) return { found: false, why: 'signed_out' };
+    if (/robot|captcha/i.test(t) || document.querySelector('form[action*="validateCaptcha"]')) return { found: false, why: 'blocked' };
+    const f = document.querySelector('#seller-preference-form'); if (!f) return { found: false, why: 'not_found' };
+    const c = f.querySelector('input[name="allowSwitching"]:checked'); return { found: true, cur: c ? c.value : null }; });
+  const read = async () => { // the form can arrive well after the page: look for up to 15 s, then open the page once more before giving up
+    let last = null;
+    for (let open = 0; open < 2; open++) {
+      try { await nav(tab, url); await settle(tab); } catch (e) { if (tabGone(e)) throw e; last = { found: false, why: 'error', message: String(e.message || e).slice(0, 120) }; continue; }
+      for (let i = 0; i < 10; i++) {
+        let x = null; try { x = await look(); } catch (e) { if (tabGone(e)) throw e; }
+        if (x) last = x;
+        if (x && (x.why === 'signed_out' || x.why === 'blocked' || (x.found && x.cur))) return x;
+        await sleepMs(1500);
+      }
+      if (last && last.found) return last; // the form is there with nothing ticked
+    }
+    return last;
+  };
+  const save = async v => { // tick, wait for Save to be usable, press it, then let Amazon finish before the page is opened again
+    let picked; try { picked = await run(v => { const f = document.querySelector('#seller-preference-form'); if (!f) return { ok: false, why: 'the seller choice went away' };
+      const r = f.querySelector('input[name="allowSwitching"][value="' + v + '"]'); if (!r) return { ok: false, why: 'no "' + v + '" option' }; r.click(); return { ok: true }; }, [v]); }
+    catch (e) { if (tabGone(e)) throw e; return { ok: false, why: 'the page changed' }; }
+    if (!picked || !picked.ok) return picked || { ok: false, why: 'the page changed' };
+    let pressed = null;
+    for (let i = 0; i < 10; i++) {
+      await sleepMs(600);
+      try { pressed = await run(v => { const f = document.querySelector('#seller-preference-form'); if (!f) return { ok: false, why: 'the seller choice went away' };
+        const r = f.querySelector('input[name="allowSwitching"][value="' + v + '"]'); if (!r || !r.checked) { if (r) r.click(); return { ok: false, why: 'the option didn\'t stay ticked' }; }
+        const b = f.querySelector('#saveMerchantChanges input, #saveMerchantChanges button, input[aria-labelledby="saveMerchantChanges-announce"]'); if (!b) return { ok: false, why: 'no Save button' };
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.closest('.a-button-disabled')) return { ok: false, why: 'Save stayed greyed out' };
+        b.click(); return { ok: true }; }, [v]); }
+      catch (e) { if (tabGone(e)) throw e; pressed = { ok: true }; } // the page moved on as Save was pressed: the check afterwards decides
+      if (!pressed) pressed = { ok: true };
+      if (pressed.ok) break;
+    }
+    if (pressed.ok) { await jitter(2500, 4000); for (let i = 0; i < 8; i++) { let x = null; try { x = await look(); } catch (e) { if (tabGone(e)) throw e; } if (x && !x.found) break; await sleepMs(1000); } await settle(tab); }
+    return pressed;
+  };
+  const put = async (v, tries) => { // the page is already open on the form: save v and prove it by opening the page again
+    let why = '', chk = null;
+    for (let n = 1; n <= tries; n++) {
+      if (n > 1) { await jitter(3000, 6000); chk = await read(); if (chk && chk.found && chk.cur === v) return { ok: true }; if (chk && ['signed_out', 'blocked'].includes(chk.why)) return { ok: false, why: chk.why, stop: chk.why }; if (!chk || !chk.found) { why = 'the page didn\'t open'; continue; } }
+      const sv = await save(v); if (!sv.ok) { why = sv.why; continue; }
+      chk = await read(); if (chk && chk.found && chk.cur === v) return { ok: true };
+      if (chk && ['signed_out', 'blocked'].includes(chk.why)) return { ok: false, why: chk.why, stop: chk.why };
+      why = 'Save was pressed but it doesn\'t show as ticked';
+    }
+    return { ok: false, why };
+  };
   if (!a.sid || /^asin-/.test(a.sid)) return { status: 'not_found', message: 'No subscription id for this delivery yet: sync the account, or edit by hand' };
   const s0 = await read();
   if (!s0 || !s0.found) return { status: (s0 && s0.why) || 'error', message: s0 && s0.why === 'not_found' ? 'The seller choice isn\'t on this subscription\'s page (cancelled, or a different page layout)' : s0 && s0.why === 'blocked' ? 'Amazon showed a robot check' : s0 && s0.why === 'signed_out' ? 'Signed out of Amazon in this profile' : 'Couldn\'t read the page' };
   let plan;
   if (a.opt === 'all' || a.opt === 'only') { const want = a.opt === 'all' ? 'bestOffer' : 'existingSeller'; if (s0.cur === want) return { status: 'done', message: 'Already ' + NAME[want] }; plan = [want]; }
   else plan = s0.cur === 'existingSeller' ? ['bestOffer', 'existingSeller'] : ['existingSeller']; // reprice
-  for (let i = 0; i < plan.length; i++) {
-    const v = plan[i]; if (i > 0) { const again = await read(); if (!again || !again.found) return { status: 'unconfirmed', message: 'Switched to ' + NAME[plan[0]] + ' but couldn\'t open it again to switch back: CHECK BY HAND' }; }
-    let ok = false;
-    for (let tryN = 1; tryN <= 2 && !ok; tryN++) {
-      const sv = await save(v); if (!sv || !sv.ok) return { status: 'error', message: 'Couldn\'t save ' + NAME[v] + ': ' + ((sv && sv.why) || '?') + (i > 0 ? ' (it is now on ' + NAME[plan[0]] + ': CHECK BY HAND)' : '') };
-      await jitter(2500, 4000); const chk = await read(); ok = !!(chk && chk.found && chk.cur === v);
-    }
-    if (!ok) return { status: 'unconfirmed', message: 'Pressed Save for ' + NAME[v] + ' twice, but it doesn\'t show as ticked' + (i > 0 ? ': it may be left on ' + NAME[plan[0]] + ', CHECK BY HAND' : '') };
+  const first = await put(plan[0], 3);
+  if (plan.length === 1) { if (!first.ok) return { status: first.stop || 'unconfirmed', message: 'Couldn\'t confirm ' + NAME[plan[0]] + ': ' + first.why }; }
+  else { // never leave it on top-rated: even if the first save couldn't be confirmed, it may have gone through, so Amazon only is always put back
+    let back = { ok: false, why: first.why, stop: first.stop };
+    if (!first.stop) { const now = await read();
+      if (now && ['signed_out', 'blocked'].includes(now.why)) back = { ok: false, why: now.why, stop: now.why };
+      else if (!first.ok && now && now.found && now.cur === 'existingSeller') return { status: 'unconfirmed', message: 'Still on Amazon only, price not refreshed: ' + first.why };
+      else back = await put('existingSeller', 4); }
+    if (!back.ok) return { status: back.stop || 'unconfirmed', message: 'MAY BE LEFT ON TOP-RATED, set it to Amazon only by hand: ' + back.why };
+    if (!first.ok) return { status: 'unconfirmed', message: 'On Amazon only, but the switch to top-rated wasn\'t confirmed: ' + first.why };
   }
   return { status: 'done', message: plan.length === 2 ? 'Was Amazon only: switched to top-rated, saved, then back to Amazon only' : 'Switched to ' + NAME[plan[0]] };
 }
@@ -865,7 +924,7 @@ async function runActions(reqId) {
   const c = await cfg(); let list = [];
   try { list = (await hub('/api/sell/actions?key=' + encodeURIComponent(c.key))).actions || []; } catch (e) { return 'failed: ' + e.message; }
   if (!list.length) return 'nothing to do';
-  running = true; stopNow = false; badge(); const keep = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000); const out = [];
+  running = true; stopNow = false; badge(); const keep = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000); const out = []; const did = new Set();
   try {
     worker = await openWorker(c.runIn); let tab = worker.tabId; try { await chrome.storage.session.set({ workerTab: tab }); } catch (e) {} // marked as in use, so no clean-up closes it
     const tabAlive = async () => { try { await chrome.tabs.get(tab); return; } catch (e) { } // the working tab was closed (by hand, or Chrome): carry on in a new one instead of failing every job after it
@@ -908,7 +967,7 @@ async function runActions(reqId) {
           r = await trackingJob(tab, base, a);
           if (r.status === 'blocked') { await log('Tracking: Amazon showed a robot check, stopping this run (sort it in the profile, then ask again)'); stopNow = true; }
         } else if (a.kind === 'sns_seller') {
-          r = await setSeller(tab, base, a);
+          r = await setSellers(tab, base, a, did);
         } else if (a.kind === 'sns_skip' || a.kind === 'sns_cancel') {
           const kind = a.kind === 'sns_cancel' ? 'cancel' : 'skip';
           const gone = async () => { const g = await call(tab, 'snsGone', [a.sid]).catch(() => null); return g || { gone: null }; };
