@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS inv_bundles(user_id INTEGER NOT NULL, account_id TEXT
     const c = cfgOf(userId); if (!c.on || !c.auto) return []; // off by default: invoices come from your monthly Amazon data export
     const yday = addDays(ukToday(), -1); const retry = new Date(Date.now() - 20 * 3600e3).toISOString();
     return db.prepare(`SELECT order_id FROM purchases WHERE user_id=? AND account_id=? AND domain=? AND cancelled=0 AND inv_state IS NULL AND order_date>=? AND order_date<=?
-      AND (inv_checked_at IS NULL OR inv_checked_at<?) ORDER BY order_date DESC LIMIT 60`).all(userId, accountId, domain, c.from, yday, retry).map(r => r.order_id);
+      AND (inv_checked_at IS NULL OR inv_checked_at<?) ORDER BY order_date DESC LIMIT 300`).all(userId, accountId, domain, c.from, yday, retry).map(r => r.order_id);
   }
   function receive(userId, accountId, b) {
     const p = db.prepare('SELECT id, order_date FROM purchases WHERE user_id=? AND account_id=? AND order_id=?').get(userId, accountId, String(b.orderId || ''));

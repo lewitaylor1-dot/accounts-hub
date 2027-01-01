@@ -1016,12 +1016,18 @@ async function runActions(reqId) {
 }
 // Invoices: the hub lists this store's dispatched orders it has no invoice for; fetch each one's PDF(s) and send them
 async function collectInvoices(tabId, dom, c) {
-  const w = await hub('/api/invoices/want?key=' + encodeURIComponent(c.key) + '&domain=' + dom); const list = (w.orders || []).slice(0, 40); let saved = 0;
-  for (const id of list) {
-    if (stopNow) break;
-    const r = await call(tabId, 'invoices', [id]); if (!r || r.status === 'signed_out') break;
-    const x = await hub('/api/invoices/upload?key=' + encodeURIComponent(c.key), { method: 'POST', body: JSON.stringify({ orderId: id, domain: dom, status: r.status, files: r.files || [] }) });
-    saved += x.saved || 0; await jitter(1200, 2500);
+  // every missing invoice, not a fixed number: keep asking the hub until it has nothing left for this store (orders not
+  // dispatched yet come back the next day). Stops only for a robot check, sign-out, a stop from the hub, or 45 minutes on one account
+  let saved = 0; const until = Date.now() + 45 * 60e3; const tried = new Set();
+  while (!stopNow && Date.now() < until) {
+    const w = await hub('/api/invoices/want?key=' + encodeURIComponent(c.key) + '&domain=' + dom); const list = (w.orders || []).filter(id => !tried.has(id)); if (!list.length) break;
+    for (const id of list) {
+      if (stopNow || Date.now() >= until) break; tried.add(id);
+      const r = await call(tabId, 'invoices', [id]); if (!r || r.status === 'signed_out') return saved;
+      if (r.status === 'blocked') { await log('.' + TLD[dom] + ': Amazon showed a robot check while fetching invoices; stopped for now (' + saved + ' saved). Open this profile and clear it; the rest follow on the next sync'); return saved; }
+      const x = await hub('/api/invoices/upload?key=' + encodeURIComponent(c.key), { method: 'POST', body: JSON.stringify({ orderId: id, domain: dom, status: r.status, files: r.files || [] }) });
+      saved += x.saved || 0; if (saved && saved % 50 === 0) await log('.' + TLD[dom] + ': ' + saved + ' invoices saved so far…'); await jitter(1200, 2500);
+    }
   }
   return saved;
 }

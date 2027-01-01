@@ -434,8 +434,10 @@
     for (const u of ['/your-orders/invoice/popover?orderId=' + encodeURIComponent(orderId), '/gp/shared-cs/ajax/invoice/invoice.html?orderId=' + encodeURIComponent(orderId) + '&relatedRequestId=' + encodeURIComponent(orderId)]) {
       let r; try { r = await fetch(u, { credentials: 'include' }); } catch (e) { continue; }
       if (/\/ap\/signin/.test(r.url)) return { status: 'signed_out' };
+      if (/validateCaptcha|\/errors\//.test(r.url)) return { status: 'blocked' };
       if (!r.ok) continue;
-      const d = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const html = await r.text(); if (/validateCaptcha|Enter the characters you see below|Type the characters you see in this image/i.test(html)) return { status: 'blocked' };
+      const d = new DOMParser().parseFromString(html, 'text/html');
       links = [...new Set([...d.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => /\/documents\/download\/.+\.pdf|invoice\.pdf/i.test(h)))];
       if (links.length || d.querySelector('a[href*="print.html"]')) break; // the popover answered (with or without an invoice yet)
     }
