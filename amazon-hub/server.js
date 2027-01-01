@@ -200,7 +200,7 @@ function cleanOrder(o, dom) {
     currency: o.currency === 'EUR' || o.currency === 'GBP' ? o.currency : DOMAINS[dom], cardBrand: str(card.brand, 30), cardLast4: String(card.last4 || '').replace(/\D/g, '').slice(-4),
     delivery: str(o.delivery, 120), items, cancelled: o.cancelled === true || o.returned === true, returned: o.returned === true, kind: o.kind === 'sns' ? 'sns' : o.kind === 'oneoff' ? 'oneoff' : null, deliveryDate: isDay(o.deliveryDate) ? o.deliveryDate : null, otp: /^\d{4,8}$/.test(String(o.otp || '')) ? String(o.otp) : null, payIssue: str(o.payIssue, 160) || null, promo: Number.isFinite(+o.promo) && o.promo !== null && o.promo !== '' ? Math.round(Math.abs(+o.promo) * 100) / 100 : null, voucher: Number.isFinite(+o.voucher) && o.voucher !== null && o.voucher !== '' ? Math.round(Math.abs(+o.voucher) * 100) / 100 : null, shipping: Number.isFinite(+o.shipping) && o.shipping !== null && o.shipping !== '' ? Math.round(+o.shipping * 100) / 100 : null, delivered: o.delivered === true, address: o.address && typeof o.address === 'object' && o.address.line1 ? { name: str(o.address.name, 80), line1: str(o.address.line1, 120), postcode: str(o.address.postcode, 12), full: str(o.address.full, 300) } : null };
 }
-const WATCH_LOOPS = {}; // Discount profiles running the nonstop Amazon watch, by install id: last time each asked for its list
+const WATCH_LOOPS = {}, WATCH_INFO = {}; // Discount profiles running the nonstop Amazon watch, by install id: last time each asked for its list
 function tokenUser(raw) {
   const h = sha(raw);
   const u = db.prepare('SELECT id FROM users WHERE sync_token_hash=?').get(h); if (u) return u;
@@ -628,12 +628,14 @@ async function api(req, res, url) {
     const t = /^Bearer\s+(\S+)$/.exec(req.headers.authorization || ''); const u = t && tokenUser(t[1]); if (!u) return send(res, 401, { error: 'Sync token not recognised' }, cors);
     if (!keyOk(u, 'portal')) return send(res, 403, { error: WRONG_KEY }, cors);
     if (m === 'GET') { // two or more Discount profiles running the watch split the ASINs between them (each seen in the last 15 minutes counts)
-      const iid = str(url.searchParams.get('i'), 12) || ''; const L = (WATCH_LOOPS[u.id] ||= {}); if (iid) L[iid] = Date.now();
+      const iid = str(url.searchParams.get('i'), 12) || ''; const L = (WATCH_LOOPS[u.id] ||= {}); const prevAsk = (WATCH_INFO[u.id] ||= {})[iid]; if (iid) L[iid] = Date.now();
       for (const k of Object.keys(L)) if (Date.now() - L[k] > 15 * 60e3) delete L[k];
       const act = Object.keys(L).sort(); const n = iid && act.length > 1 ? act.length : 1; const i = n > 1 ? act.indexOf(iid) : 0;
       const sh = a => { let h = 0; for (const ch of String(a)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h % n === i; };
       let extra = []; try { extra = deals().salesQueue(u.id).filter(x => n === 1 || sh(x.asin)); } catch (e) { }
-      return send(res, 200, { list: extra.concat(feed().amazonWatch(u.id, 150, [i, n])), pace: [5000, 9000], loop: i + 1, of: n }, cors); } // the nonstop watch asks for its list each lap (deal-finder sales checks first)
+      const list = extra.concat(feed().amazonWatch(u.id, 150, [i, n]));
+      if (iid) WATCH_INFO[u.id][iid] = { at: Date.now(), items: list.length, loop: i + 1, of: n, lapMin: prevAsk ? Math.round((Date.now() - prevAsk.at) / 6e4) : null }; // each ask = a lap starting, so the gap between asks is the last lap's length
+      return send(res, 200, { list, pace: [5000, 9000], loop: i + 1, of: n }, cors); } // the nonstop watch asks for its list each lap (deal-finder sales checks first)
     const body = await readJson(req, 512 * 1024); try { deals().salesIn(u.id, body).catch(() => { }); } catch (e) { }
     return send(res, 200, feed().fromProfile(u.id, body), cors);
   }
@@ -1370,7 +1372,7 @@ async function api(req, res, url) {
   if (p === '/api/oa/lead' && m === 'POST') { oa().editLead(user.id, await readJson(req)); return send(res, 200, { ok: true }); }
   if (p === '/api/oa/basket' && m === 'POST') { const b = await readJson(req); oa().setBasketTest(user.id, str(b.domain, 80), !!b.on); return send(res, 200, { ok: true }); }
   // ---- discount portals (OA › Portal offers) ----
-  if (p === '/api/portal' && m === 'GET') return send(res, 200, portal().view(user.id));
+  if (p === '/api/portal' && m === 'GET') { const W = WATCH_INFO[user.id] || {}; const loops = Object.entries(W).filter(([k, v]) => Date.now() - v.at < 60 * 60e3).map(([k, v]) => ({ profile: k, loop: v.loop, of: v.of, items: v.items, lapStarted: new Date(v.at).toISOString(), lastLapMin: v.lapMin })).sort((a, b) => a.loop - b.loop); return send(res, 200, { ...portal().view(user.id), watchLoops: loops }); }
   if (p === '/api/portal/retailer' && m === 'POST') { const b = await readJson(req); if (b.remove) { portal().removeRetailer(user.id, str(b.domain, 80)); return send(res, 200, { ok: true }); } const r = portal().addRetailer(user.id, str(b.link || b.domain, 500), str(b.name, 60), 'manual'); return r ? send(res, 200, { ok: true, ...r }) : fail(res, 400, 'That isn\'t a shop web address'); }
   if (p === '/api/portal/check-now' && m === 'POST') { portal().checkNow(user.id); return send(res, 200, { ok: true }); }
   if (p === '/api/portal/times' && m === 'PUT') { const b = await readJson(req); portal().setTimes(user.id, b.times); return send(res, 200, { ok: true }); }
