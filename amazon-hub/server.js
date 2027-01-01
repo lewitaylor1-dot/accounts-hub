@@ -264,7 +264,7 @@ function saveSync(userId, accountId, p) {
       card_brand=CASE WHEN excluded.card_last4<>'' THEN excluded.card_brand ELSE card_brand END, card_last4=CASE WHEN excluded.card_last4<>'' THEN excluded.card_last4 ELSE card_last4 END,
       items=CASE WHEN excluded.items<>'[]' THEN excluded.items ELSE items END, delivery=CASE WHEN excluded.delivery<>'' THEN excluded.delivery ELSE delivery END, updated_at=excluded.updated_at`);
     const exists = db.prepare('SELECT 1 FROM purchases WHERE account_id=? AND domain=? AND order_id=?');
-    for (const raw of p.orders.slice(0, 200)) {
+    for (const raw of p.orders.slice(0, 400)) {
       const o = cleanOrder(raw, dom); if (!o) continue;
       { // never let a later read lower a quantity already read for the same item (an older HubAIO read multi-unit orders as 1)
         const prev = db.prepare('SELECT items FROM purchases WHERE account_id=? AND domain=? AND order_id=?').get(accountId, dom, o.orderId);
@@ -552,7 +552,7 @@ async function api(req, res, url) {
     if (!a) return send(res, 404, { error: 'Sync key not found. Copy it from the account card in the hub.' }, cors);
     const st = db.prepare('SELECT otp_min, eur_gbp, codes_off FROM settings WHERE user_id=?').get(u.id) || {};
     // upcoming S&S orders the hub knows about (placed up to 60 days ago, not delivered or cancelled): HubAIO re-reads them even when they're older than the 30-day orders list, so price changes and cancellations are seen
-    const pending = {}; for (const r of db.prepare("SELECT domain, order_id, order_date FROM purchases WHERE account_id=? AND kind='sns' AND delivered=0 AND cancelled=0 AND COALESCE(order_date, substr(first_seen,1,10)) >= ? ORDER BY COALESCE(updated_at, '') ASC, order_date DESC").all(a.id, new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10))) (pending[r.domain] ||= []).push({ orderId: r.order_id, date: r.order_date }); for (const k in pending) pending[k] = pending[k].slice(0, 80); // the orders read longest ago come first, so ones that dropped off Your Orders still get re-read
+    const pending = {}; for (const r of db.prepare("SELECT domain, order_id, order_date FROM purchases WHERE account_id=? AND (kind='sns' OR kind IS NULL OR COALESCE(order_date, substr(first_seen,1,10)) >= date('now','-35 day')) AND delivered=0 AND cancelled=0 AND COALESCE(order_date, substr(first_seen,1,10)) >= ? ORDER BY COALESCE(updated_at, '') ASC, order_date DESC").all(a.id, new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10))) (pending[r.domain] ||= []).push({ orderId: r.order_id, date: r.order_date }); for (const k in pending) pending[k] = pending[k].slice(0, 80); // the orders read longest ago come first, so ones that dropped off Your Orders still get re-read
     return send(res, 200, { account: { label: a.label, email: a.email || '', domains: JSON.parse(a.domains) }, codesOff: !!st.codes_off, otpMin: st.otp_min || 0, eurGbp: st.eur_gbp || 0.86, pending }, cors);
   }
   if (p === '/api/sell/actions' || p === '/api/sell/result') { // HubAIO: the cancels you confirmed for this account, and how each went

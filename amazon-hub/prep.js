@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS prep_fees(user_id INTEGER NOT NULL REFERENCES users(i
   const settings = uid => db.prepare('SELECT * FROM settings WHERE user_id=?').get(uid) || {};
 
   // every line in the run: orders from the last 35 days that aren't cancelled, ignored or finalised yet
+  for (const q of ['ALTER TABLE prep_lines ADD COLUMN dec_unit REAL', 'ALTER TABLE prep_lines ADD COLUMN dec_qty INTEGER']) { try { db.exec(q); } catch (e) { } } // the COG and quantity you decided on
+  const moved = (a, b) => a != null && b != null && Math.abs(a - b) > Math.max(0.05, Math.abs(b) * 0.02); // more than 5p or 2%
   function runLines(uid) {
     const today = ukToday(); const S = settings(uid); const eur = S.eur_gbp ?? 0.86;
     const dec = new Map(db.prepare('SELECT * FROM prep_lines WHERE user_id=?').all(uid).map(r => [r.purchase_id + '|' + r.asin, r]));
@@ -44,8 +46,12 @@ CREATE TABLE IF NOT EXISTS prep_fees(user_id INTEGER NOT NULL REFERENCES users(i
         out.push({ key: p.id + '|' + asin, pid: p.id, asin, title: i.title || '', accountId: p.account_id, account: shortN(a) || a.label || '', email: a.email || '', domain: p.domain, orderId: p.order_id,
           orderDate: p.order_date || String(p.first_seen || '').slice(0, 10), arrive: p.delivery_date || null, arrived, sns: p.kind === 'sns', qty: q, qtyCheck: i.qtySrc === 'check',
           total: line == null ? null : r2(line * fx), unit: line == null ? null : r2(line * fx / q), currency: p.currency || 'GBP', cancelled: !!p.cancelled,
-          readAt: p.updated_at || null, acctReadAt: SY[p.account_id + '|' + p.domain] || null, decision: d ? d.decision : null, cancellable: !arrived && !p.cancelled,
+          readAt: p.updated_at || null, acctReadAt: SY[p.account_id + '|' + p.domain] || null, decision: d ? d.decision : null, cancellable: !arrived && !p.cancelled, changed: null,
           action: x ? { status: x.done_at ? x.status : x.picked_at ? (Date.now() - Date.parse(x.picked_at) > 20 * 60e3 ? 'stalled' : 'working') : 'queued', message: x.message || '' } : null });
+        { const L = out[out.length - 1]; // a Keep/Cancel you set, but the order's COG or quantity has changed since (e.g. after a Re-read): the decision is put back to undecided until you look again
+          if (d && d.decision && !x) { const nowU = L.unit, nowQ = L.qty;
+            if (d.dec_qty == null) db.prepare('UPDATE prep_lines SET dec_unit=?, dec_qty=? WHERE user_id=? AND purchase_id=? AND asin=?').run(nowU, nowQ, uid, p.id, asin); // decided before this was tracked: take today's figures as the ones you saw
+            else if (d.dec_qty !== nowQ || moved(nowU, d.dec_unit)) { L.changed = { was: d.decision, fromUnit: d.dec_unit, toUnit: nowU, fromQty: d.dec_qty, toQty: nowQ }; L.decision = null; } } }
       });
     }
     return out;
@@ -84,7 +90,7 @@ CREATE TABLE IF NOT EXISTS prep_fees(user_id INTEGER NOT NULL REFERENCES users(i
   function decide(uid, keys, decision) {
     if (![null, 'keep', 'cancel'].includes(decision)) throw new Error('Keep or cancel');
     const own = db.prepare('SELECT 1 FROM purchases WHERE id=? AND user_id=?'); const t = now(); let n = 0;
-    const cur = db.prepare('SELECT action_id FROM prep_lines WHERE user_id=? AND purchase_id=? AND asin=?');
+    const cur = db.prepare('SELECT action_id FROM prep_lines WHERE user_id=? AND purchase_id=? AND asin=?'); let NOW = null; // the figures on screen right now, saved with the decision
     for (const k of parseKeys(keys)) {
       if (!own.get(k.pid, uid)) continue;
       const c = cur.get(uid, k.pid, k.asin); if (c && c.action_id && decision !== 'cancel') { // changed your mind before HubAIO started: take the cancel back
@@ -93,7 +99,8 @@ CREATE TABLE IF NOT EXISTS prep_fees(user_id INTEGER NOT NULL REFERENCES users(i
         if (!gone && done) continue; // already cancelled on Amazon: leave it
         db.prepare('UPDATE prep_lines SET action_id=NULL WHERE user_id=? AND purchase_id=? AND asin=?').run(uid, k.pid, k.asin);
       }
-      db.prepare('INSERT INTO prep_lines(user_id,purchase_id,asin,decision,decided_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,purchase_id,asin) DO UPDATE SET decision=excluded.decision, decided_at=excluded.decided_at').run(uid, k.pid, k.asin, decision, t);
+      const snap = (NOW ||= new Map(runLines(uid).map(l => [l.key, l]))).get(k.pid + '|' + k.asin) || {};
+      db.prepare('INSERT INTO prep_lines(user_id,purchase_id,asin,decision,decided_at,dec_unit,dec_qty) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,purchase_id,asin) DO UPDATE SET decision=excluded.decision, decided_at=excluded.decided_at, dec_unit=excluded.dec_unit, dec_qty=excluded.dec_qty').run(uid, k.pid, k.asin, decision, t, decision ? snap.unit ?? null : null, decision ? snap.qty ?? null : null);
       n++;
     }
     return { ok: true, updated: n };

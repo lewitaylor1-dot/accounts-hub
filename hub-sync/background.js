@@ -436,7 +436,7 @@ async function readStore(tabId, dom, c) {
     await nav(tabId, base + '/gp/your-account/order-details?orderID=' + encodeURIComponent(id));
     let d = await call(tabId, 'details');
     for (let w = 0; w < 3 && d && d.status === 'ok' && !(d.card && d.card.last4); w++) { await sleepMs(1500); d = await call(tabId, 'details'); } // wait for the payment box
-    if (!d || d.status !== 'ok') { if (d && d.status === 'blocked') return { ...out, status: 'blocked', message: 'Robot check shown on an order page' }; break; }
+    if (!d || d.status !== 'ok') { if (d && d.status === 'blocked') return { ...out, status: 'blocked', message: 'Robot check shown on an order page' }; if (!d || d.status === 'signed_out') break; await diag(tabId, dom, 'order details: ' + d.status + ' for ' + id); continue; } // one order page that won't read no longer stops the rest being re-read
     if (d.card.last4 || d.items.length || d.total != null) cache[id] = { tries: ((cache[id] && cache[id].tries) || 0) + 1, cancelled: !!d.cancelled, delivered: !!d.delivered, listTotal: (found.get(id) || {}).total ?? null, final: !!(found.get(id) || {}).delivered, card: d.card, total: d.total, currency: d.currency, items: d.items, date: d.date, address: d.address || null, summary: d.summary || null, at: now() };
     else await diag(tabId, dom, 'order details: nothing recognised for ' + id);
     await jitter(1800, 3500);
@@ -444,7 +444,7 @@ async function readStore(tabId, dom, c) {
   const ids = Object.keys(cache); if (ids.length > 400) ids.sort((a, b) => (cache[a].at < cache[b].at ? -1 : 1)).slice(0, ids.length - 400).forEach(k => delete cache[k]);
   await put(CK, cache);
 
-  out.orders = [...found.values()].map(o => {
+  out.orders = [...found.values()].sort((a, b) => (b.fromHub ? 1 : 0) - (a.fromHub ? 1 : 0)).map(o => { // orders the hub asked about first: the hub keeps the first 400
     const d = cache[o.orderId]; if (!d) return o;
     // Which items are in the order comes from the order card on Your Orders (reliable).
     // The details page only fills in price and quantity for those items, so its "Buy it again" and
