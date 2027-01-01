@@ -4,6 +4,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { fixItems } = require('./qty');
 
 const DAY = 864e5;
 const isDay = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
@@ -51,7 +52,7 @@ CREATE TABLE IF NOT EXISTS inv_bundles(user_id INTEGER NOT NULL, account_id TEXT
     const c = cfgOf(userId); if (!c.on || !c.auto) return []; // off by default: invoices come from your monthly Amazon data export
     const yday = addDays(ukToday(), -1); const retry = new Date(Date.now() - 20 * 3600e3).toISOString();
     return db.prepare(`SELECT order_id FROM purchases WHERE user_id=? AND account_id=? AND domain=? AND cancelled=0 AND inv_state IS NULL AND order_date>=? AND order_date<=?
-      AND (inv_checked_at IS NULL OR inv_checked_at<?) ORDER BY order_date LIMIT 40`).all(userId, accountId, domain, c.from, yday, retry).map(r => r.order_id);
+      AND (inv_checked_at IS NULL OR inv_checked_at<?) ORDER BY order_date DESC LIMIT 60`).all(userId, accountId, domain, c.from, yday, retry).map(r => r.order_id);
   }
   function receive(userId, accountId, b) {
     const p = db.prepare('SELECT id, order_date FROM purchases WHERE user_id=? AND account_id=? AND order_id=?').get(userId, accountId, String(b.orderId || ''));
@@ -148,6 +149,53 @@ CREATE TABLE IF NOT EXISTS inv_bundles(user_id INTEGER NOT NULL, account_id TEXT
     const tot = db.prepare('SELECT COUNT(*) n, COALESCE(SUM(bytes),0) b FROM inv_files WHERE user_id=?').get(userId);
     return { cfg: c, periods: rows, stored: { files: tot.n, mb: Math.round(tot.b / 1048576 * 10) / 10 } };
   }
+  // ---------- every order, every account: is its invoice in the hub? ----------
+  const LATE_DAYS = 7; // dispatched orders get their invoice within a day or two; older than this without one = behind
+  function coverage(userId) {
+    const c = cfgOf(userId); const late = addDays(ukToday(), -LATE_DAYS);
+    const accts = db.prepare('SELECT id, label, email FROM accounts WHERE user_id=? ORDER BY sort, label').all(userId);
+    const q = db.prepare(`SELECT COUNT(*) orders, SUM(inv_state='got') got, SUM(inv_state='none') none, MIN(order_date) first, MAX(CASE WHEN inv_state='got' THEN order_date END) lastGot,
+      SUM(CASE WHEN inv_state IS NULL AND order_date<? THEN 1 ELSE 0 END) behind, MIN(CASE WHEN inv_state IS NULL THEN order_date END) oldestMissing
+      FROM purchases WHERE user_id=? AND account_id=? AND cancelled=0 AND order_date>=?`);
+    const rows = accts.map(a => { const x = q.get(late, userId, a.id, c.from) || {}; const orders = x.orders || 0, got = x.got || 0, none = x.none || 0;
+      return { id: a.id, label: a.label, email: a.email || '', orders, got, none, missing: orders - got - none, behind: x.behind || 0, first: x.first || null, lastGot: x.lastGot || null, oldestMissing: x.oldestMissing || null, pct: orders ? Math.round((got + none) / orders * 1000) / 10 : 100 }; });
+    const t = rows.reduce((o, r) => ({ orders: o.orders + r.orders, got: o.got + r.got, none: o.none + r.none, missing: o.missing + r.missing, behind: o.behind + r.behind }), { orders: 0, got: 0, none: 0, missing: 0, behind: 0 });
+    return { auto: c.auto, from: c.from, lateDays: LATE_DAYS, accounts: rows, totals: t, stored: db.prepare('SELECT COUNT(*) n, COALESCE(SUM(bytes),0) b FROM inv_files WHERE user_id=?').get(userId) };
+  }
+  // search your purchases by ASIN, title or order number: date, account, qty, £ and the invoice PDF(s)
+  function search(userId, qRaw, eurGbp) {
+    const q = String(qRaw || '').trim().slice(0, 80); if (q.length < 2) return { q, rows: [] };
+    const like = '%' + q.replace(/[%_]/g, '') + '%'; const ql = q.toLowerCase(); const asinQ = /^[A-Z0-9]{10}$/i.test(q) ? q.toUpperCase() : null;
+    const accts = Object.fromEntries(db.prepare('SELECT id, label, email FROM accounts WHERE user_id=?').all(userId).map(a => [a.id, a]));
+    const files = db.prepare('SELECT id, idx FROM inv_files WHERE user_id=? AND account_id=? AND order_id=? ORDER BY idx');
+    const P = db.prepare(`SELECT id, account_id, domain, order_id, order_date, items, total, currency, cancelled, returned, inv_state, promo, shipping FROM purchases WHERE user_id=? AND (items LIKE ? OR order_id LIKE ?) ORDER BY order_date DESC, id DESC LIMIT 400`).all(userId, like, like);
+    const rows = [];
+    for (const p of P) {
+      const it = fixItems(p); if (!it.length) continue; const priced = it.every(i => i.unitPrice != null); const base = it.map(i => (priced ? i.unitPrice : 1) * (i.qty || 1)); const sum = base.reduce((a, b) => a + b, 0) || 1;
+      const fx = p.currency === 'EUR' ? (eurGbp || 0.86) : 1; const byOrder = String(p.order_id).toLowerCase().includes(ql); const a = accts[p.account_id] || {};
+      const f = files.all(userId, p.account_id, p.order_id).map(x => x.id);
+      it.forEach((i, n) => { if (!byOrder && !(asinQ ? i.asin === asinQ : (String(i.title || '').toLowerCase().includes(ql) || String(i.asin || '').toLowerCase().includes(ql)))) return;
+        const line = p.total != null ? p.total * base[n] / sum : (i.unitPrice != null ? i.unitPrice * (i.qty || 1) : null);
+        rows.push({ date: p.order_date, account: a.label || '', email: a.email || '', orderId: p.order_id, domain: p.domain, asin: i.asin || '', title: i.title || '', qty: i.qty || 1, qtyCheck: i.qtySrc === 'check',
+          total: line == null ? null : Math.round(line * fx * 100) / 100, unit: line == null ? null : Math.round(line * fx / (i.qty || 1) * 100) / 100, orderTotal: p.total == null ? null : Math.round(p.total * fx * 100) / 100,
+          cancelled: !!p.cancelled, returned: !!p.returned, invoice: f.length ? 'got' : (p.inv_state || 'missing'), files: f }); });
+      if (rows.length >= 300) break;
+    }
+    return { q, rows, totals: { qty: rows.filter(r => !r.cancelled).reduce((a, r) => a + r.qty, 0), total: Math.round(rows.filter(r => !r.cancelled).reduce((a, r) => a + (r.total || 0), 0) * 100) / 100 } };
+  }
+  function fileOf(userId, id) { const r = db.prepare('SELECT f.file, f.order_id, f.idx, a.label FROM inv_files f LEFT JOIN accounts a ON a.id=f.account_id WHERE f.user_id=? AND f.id=?').get(userId, Math.trunc(+id) || 0); if (!r) return null;
+    const full = path.join(DIR, r.file); if (!full.startsWith(DIR) || !fs.existsSync(full)) return null; return { path: full, name: r.order_id + (r.idx > 1 ? '-' + r.idx : '') + '.pdf' }; }
+  // once a day: Discord when any account has dispatched orders older than a week with no invoice (a profile not syncing, signed out…)
+  let lateDay = '';
+  async function lateTick() {
+    const d = ukToday(); if (d === lateDay) return; lateDay = d;
+    for (const s of db.prepare('SELECT user_id, discord_url FROM settings').all()) {
+      const c = cfgOf(s.user_id); if (!c.on || !c.auto || !s.discord_url) continue;
+      const v = coverage(s.user_id); const bad = v.accounts.filter(a => a.behind > 0); if (!bad.length) continue;
+      await discordPost(s.discord_url, { username: 'Accounts Hub', embeds: [{ title: '🧾 Invoices behind on ' + bad.length + ' account' + (bad.length === 1 ? '' : 's'), color: 0xE8A317,
+        description: bad.map(a => '**' + (a.email || a.label) + '** · ' + a.behind + ' order' + (a.behind === 1 ? '' : 's') + ' over ' + LATE_DAYS + ' days old without an invoice (oldest ' + a.oldestMissing + ')').join('\n').slice(0, 3600) + '\n\nHubAIO collects them on that account\'s next sync. If it stays behind, open that profile: it may be signed out.' }] }).catch(() => null);
+    }
+  }
   // ---------- the monthly Amazon data download, sorted in your browser on the Invoices page ----------
   db.exec(`CREATE TABLE IF NOT EXISTS inv_sorted(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, account_id TEXT NOT NULL, number TEXT NOT NULL, kind TEXT, order_id TEXT, order_date TEXT, file TEXT, sorted_at TEXT NOT NULL, PRIMARY KEY(user_id, account_id, number));
 CREATE TABLE IF NOT EXISTS inv_sort_runs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, account_id TEXT NOT NULL, at TEXT NOT NULL, found INTEGER, dupes INTEGER, included INTEGER, files INTEGER, range TEXT);`);
@@ -184,5 +232,5 @@ CREATE TABLE IF NOT EXISTS inv_sort_runs(id INTEGER PRIMARY KEY, user_id INTEGER
       if (r.ok) db.prepare('INSERT OR IGNORE INTO discord_sent(user_id,skey,sent_at) VALUES(?,?,?)').run(s.user_id, 'invremind|' + key, now());
     }
   }
-  return { cfgOf, setCfg, want, receive, build, bundleFile, toDrive, tick, view, periodOf, match, known, record, sortView, remindTick };
+  return { cfgOf, setCfg, want, receive, build, bundleFile, toDrive, tick, view, coverage, search, fileOf, lateTick, periodOf, match, known, record, sortView, remindTick };
 };
