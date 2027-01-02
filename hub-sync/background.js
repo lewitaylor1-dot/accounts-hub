@@ -589,10 +589,11 @@ async function checkAmazon(tab, list) {
 // and sends every reading to the hub the moment it is read, so a promotion, price drop or max-qty change alerts within seconds of being seen.
 // Runs alongside portal runs (those visit other sites). A robot check pauses it for 20 minutes.
 let watching = false;
+const basketMine = async () => (await chrome.storage.local.get('basketMine')).basketMine || {}; // ASINs HubAIO put in this profile's basket (the only ones it ever removes)
 async function watchLoop() {
   if (watching) return; watching = true;
   const keep = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000);
-  let w = null; let laps = 0;
+  let w = null; let laps = 0; const B = { at: 0, every: 90000, price: new Map(), have: new Set(), full: false, fail: {}, added: 0 }; // basket price watch
   const tabOk = async () => { if (!w) { const old = (await chrome.storage.session.get('watchTab')).watchTab; if (old) { try { await chrome.tabs.get(old); w = { tabId: old }; } catch (e) { } } } // Chrome restarted HubAIO's background: carry on in the same tab
     if (w) { try { await chrome.tabs.get(w.tabId); return w.tabId; } catch (e) { w = null; } } w = await openWorker((await cfg()).runIn); await chrome.storage.session.set({ watchTab: w.tabId }); return w.tabId; };
   const close = async () => { if (!w) return; try { if (w.windowId) await chrome.windows.remove(w.windowId); else await chrome.tabs.remove(w.tabId); } catch (e) {} w = null; };
@@ -603,9 +604,18 @@ async function watchLoop() {
       let r; try { r = await hub('/api/amazon-watch/results?i=' + encodeURIComponent(await installId())); } catch (e) { await sleepMs(60000); continue; }
       const list = (r && r.list) || []; const pace = Array.isArray(r && r.pace) ? r.pace : [5000, 9000];
       if (!list.length) { await close(); await sleepMs(5 * 60000); continue; }
-      let blocked = false;
-      for (const it of list) {
+      let blocked = false; const listSet = new Set(list.filter(x => (x.domain === 'uk' || !x.domain) && !x.salesOnly).map(x => x.asin)); const queue = list.slice();
+      while (queue.length) { const it = queue.shift();
         const cc = await cfg(); if (cc.key !== 'portal' || cc.amazonWatch === false) break;
+        if (cc.basketWatch !== false && w && Date.now() - B.at > B.every && /^https:\/\/www\.amazon\.co\.uk\//.test((await chrome.tabs.get(w.tabId).catch(() => ({}))).url || '')) { // one basket read shows every basketed item's price: anything that moved is checked right now, ahead of the loop
+          const br = await call(w.tabId, 'basketRead').catch(() => null); B.at = Date.now();
+          if (br && br.status === 'blocked') { blocked = true; queue.unshift(it); break; }
+          if (br && br.status === 'ok') { B.have = new Set(br.items.map(x => x.asin)); B.full = !!br.full; const moved = [];
+            for (const x of br.items) { const p = B.price.get(x.asin); B.price.set(x.asin, x);
+              if (p && listSet.has(x.asin) && ((p.price != null && x.price != null && Math.abs(p.price - x.price) > 0.004) || p.avail !== x.avail)) moved.push({ x, p }); }
+            for (const { x, p } of moved.reverse()) { const i = queue.findIndex(q => q.asin === x.asin); const item = i >= 0 ? queue.splice(i, 1)[0] : (list.find(q => q.asin === x.asin) || { asin: x.asin, domain: 'uk' }); if (item.asin === it.asin) continue; queue.unshift(item);
+              await log('Basket: ' + x.asin + ' ' + (p.avail !== x.avail ? (x.avail ? 'back in stock' : 'unavailable') : '£' + p.price.toFixed(2) + ' → £' + x.price.toFixed(2)) + ', checking it now'); }
+            if (moved.length) { queue.unshift(it); continue; } } }
         const base = 'https://www.amazon.' + (TLD[it.domain] || 'co.uk'); let res = null;
         for (let attempt = 0; attempt < 3; attempt++) { // a slow or half-loaded page is tried again (after 5 s, then 15 s) before it counts as a failed reading
           if (attempt) { await log('Amazon watch: ' + it.asin + ' didn\'t load (' + ((res && res.message) || 'nothing read') + '), trying again'); await sleepMs(attempt === 1 ? 5000 : 15000); }
@@ -620,10 +630,20 @@ async function watchLoop() {
         }
         if (res && res.status === 'blocked') { blocked = true; break; }
         try { await hub('/api/amazon-watch/results', { method: 'POST', body: JSON.stringify([{ asin: it.asin, domain: it.domain, ...(res || { status: 'error' }) }]) }); } catch (e) { /* hub briefly unreachable: next lap catches it */ }
+        if (cc.basketWatch !== false && res && res.status === 'ok' && res.amazon && res.inStock && res.from === 'buy box' && (it.domain || 'uk') === 'uk' && !it.salesOnly && B.at && !B.have.has(it.asin) && !B.full && (B.fail[it.asin] || 0) < 2) { // not in this profile's basket yet: add 1 of Amazon's offer (the page is already open on it)
+          const a = await call(w.tabId, 'basketAdd').catch(() => null);
+          if (a && a.status === 'ok') { B.have.add(it.asin); const m = await basketMine(); m[it.asin] = Date.now(); await chrome.storage.local.set({ basketMine: m }); B.added++; if (B.added <= 3 || B.added % 25 === 0) await log('Basket: added ' + it.asin + ' (' + B.added + ' added so far) so its price is read from the basket'); }
+          else if (a && a.status === 'full') { B.full = true; await log('Basket: Amazon says this basket is full, so the rest stay on the loop only'); }
+          else B.fail[it.asin] = (B.fail[it.asin] || 0) + 1;
+          await jitter(1500, 3000); }
         await chrome.storage.session.set({ watchBeat: Date.now() });
         await jitter(pace[0], pace[1]);
       }
-      laps++; if (laps % 10 === 1) await log('Amazon watch: lap ' + laps + ' done (' + list.length + ' items' + (r && r.of > 1 ? ', loop ' + r.loop + ' of ' + r.of : '') + ')');
+      if (!blocked && w && B.at) { const m = await basketMine(); let ch = false; for (const k of Object.keys(m)) if (!B.have.has(k)) { delete m[k]; ch = true; } // bought or removed by you: not ours any more
+        const gone = Object.keys(m).filter(k => !listSet.has(k));
+        if (gone.length) { try { await nav(w.tabId, 'https://www.amazon.co.uk/gp/cart/view.html'); const rr = await call(w.tabId, 'basketRemove', [gone]); for (const k of gone) delete m[k]; ch = true; B.at = 0; if (rr && rr.removed) await log('Basket: removed ' + rr.removed + ' item' + (rr.removed === 1 ? '' : 's') + ' no longer on the watch'); } catch (e) { } }
+        if (ch) await chrome.storage.local.set({ basketMine: m }); }
+      laps++; if (laps % 10 === 1) await log('Amazon watch: lap ' + laps + ' done (' + list.length + ' items' + (r && r.of > 1 ? ', loop ' + r.loop + ' of ' + r.of : '') + (B.at ? ', ' + B.have.size + ' in the basket, read every ' + Math.round(B.every / 1000) + ' s' : '') + ')');
       if (blocked) { await log('Amazon showed a robot check; the Amazon watch pauses for 20 minutes'); await close(); await sleepMs(20 * 60000); }
     }
   } catch (e) { await log('Amazon watch stopped: ' + (e.message || e)); }

@@ -752,5 +752,42 @@
       deliveredAt: findDelivered(hist.length ? hist : all, events), popupFound: !!popup, events: events.slice(0, 60), historyRaw: hist,
       pageText: ((popup ? '[SEE ALL UPDATES POP-UP]\n' + popup + '\n\n[PAGE]\n' : '[NO POP-UP FOUND]\n') + text).slice(0, 8000) }; // pop-up first so the cap never cuts it
   }
-  globalThis.HUBLIB = { trackOrder, trackPackage, productInfo, snsGone, upcomingItems, pageAsins, payIssue, paymentHold, accountBan, invoices, cancelItems, snsAction, snsConfirm, summary, pageInfo, signinKind, track, address, signedIn, orders, details, snsCount, deliveries, email, snapshot, pageState, _test: { trackOrderScan, parseEvents, findCarrier, findTrackingId, findDelivered, readItems, SECURITY_RE, BAN_CLOSED_RE, BAN_HOLD_RE, relDate, findOtp, datesIn, moneyIn, firstDate, firstMoney } };
+  // ---------- Basket price watch (Discount profiles): your watched items sit in the basket, so one basket read shows every price at once ----------
+  // HubAIO never checks out and never changes quantities: it only adds 1 of Amazon's own offer, reads prices, and removes items it added itself
+  async function basketRead() {
+    const r = await fetch('/gp/cart/view.html?ref_=nav_cart', { credentials: 'include' }).catch(() => null); if (!r) return { status: 'error', message: 'basket did not load' };
+    if (/\/ap\/signin/.test(r.url)) return { status: 'signed_out' }; if (/validateCaptcha|\/errors\//.test(r.url)) return { status: 'blocked' };
+    const html = await r.text(); if (/validateCaptcha|Enter the characters you see below|Type the characters you see in this image/i.test(html)) return { status: 'blocked' };
+    const d = new DOMParser().parseFromString(html, 'text/html'); const items = [];
+    for (const el of d.querySelectorAll('[data-asin][data-itemid], .sc-list-item[data-asin]')) {
+      if (el.closest('#sc-saved-cart, [data-name="Saved Items"], #sc-secondary-list')) continue; // saved for later isn't watched
+      const asin = String(el.getAttribute('data-asin') || '').toUpperCase(); if (!/^[A-Z0-9]{10}$/.test(asin) || items.some(x => x.asin === asin)) continue;
+      const t = (el.textContent || '').replace(/\s+/g, ' '); const pr = parseFloat(el.getAttribute('data-price'));
+      items.push({ asin, price: Number.isFinite(pr) && pr > 0 ? Math.round(pr * 100) / 100 : null, avail: !/currently unavailable|out of stock|no longer available|isn't available/i.test(t), itemId: el.getAttribute('data-itemid') || null });
+    }
+    return { status: 'ok', items, full: /basket is full|maximum number of items|cart is full/i.test(html) };
+  }
+  async function basketAdd() { // on a product page opened on Amazon's own offer: Add to Basket, quantity 1
+    const seen = el => !!(el && (el.offsetParent || el.getClientRects().length));
+    const btn = [document.querySelector('#add-to-cart-button'), document.querySelector('input[name="submit.add-to-cart"]')].find(b => seen(b) && !b.disabled);
+    if (!btn) return { status: 'no_button' };
+    const q = document.querySelector('#quantity'); if (q && q.value && q.value !== '1') { q.value = '1'; q.dispatchEvent(new Event('change', { bubbles: true })); }
+    btn.click(); const t0 = Date.now();
+    while (Date.now() - t0 < 8000) { await new Promise(r => setTimeout(r, 400));
+      const no = document.querySelector('#attachSiNoCoverage, #attach-warranty-decline, [aria-labelledby="attachSiNoCoverage-announce"]'); if (seen(no)) no.click(); // protection plan offer: No thanks
+      const body = (document.body && document.body.innerText || '').slice(0, 20000);
+      if (seen(document.querySelector('#NATC_SMART_WAGON_CONF_MSG_SUCCESS, #attach-added-to-cart-message, #sw-atc-details-single-container, #huc-v2-order-row-confirm-text')) || /added to (your )?basket/i.test(body) || /\/cart\/|huc|smart-wagon/.test(location.pathname)) return { status: 'ok' };
+      if (/basket is full|maximum number of items/i.test(body)) return { status: 'full' }; }
+    return { status: 'unknown' };
+  }
+  async function basketRemove(asins) { // on the basket page: Delete only the ASINs given (the items HubAIO added)
+    const want = new Set((asins || []).map(a => String(a).toUpperCase())); let removed = 0;
+    for (let pass = 0; pass < want.size + 1; pass++) {
+      const el = [...document.querySelectorAll('[data-asin][data-itemid], .sc-list-item[data-asin]')].find(e => !e.closest('#sc-saved-cart, [data-name="Saved Items"], #sc-secondary-list') && want.has(String(e.getAttribute('data-asin')).toUpperCase()) && !e.dataset.hubGone);
+      if (!el) break; const del = el.querySelector('input[name^="submit.delete"], input[value="Delete"], [data-action="delete"] input, button[data-action="delete"]'); el.dataset.hubGone = '1'; if (!del) continue;
+      del.click(); removed++; await new Promise(r => setTimeout(r, 2000));
+    }
+    return { status: 'ok', removed };
+  }
+  globalThis.HUBLIB = { basketRead, basketAdd, basketRemove, trackOrder, trackPackage, productInfo, snsGone, upcomingItems, pageAsins, payIssue, paymentHold, accountBan, invoices, cancelItems, snsAction, snsConfirm, summary, pageInfo, signinKind, track, address, signedIn, orders, details, snsCount, deliveries, email, snapshot, pageState, _test: { trackOrderScan, parseEvents, findCarrier, findTrackingId, findDelivered, readItems, SECURITY_RE, BAN_CLOSED_RE, BAN_HOLD_RE, relDate, findOtp, datesIn, moneyIn, firstDate, firstMoney } };
 })();
