@@ -1,0 +1,27 @@
+// Fast-read test: the test profile's readings are compared with the loops' full-page readings (last 10 minutes only), per field, and never alert
+const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY, grace INTEGER);
+CREATE TABLE accounts(id TEXT PRIMARY KEY, user_id INTEGER, email TEXT, label TEXT, sort INTEGER);
+CREATE TABLE settings(user_id INTEGER, discord_url TEXT);
+CREATE TABLE purchases(id INTEGER PRIMARY KEY, user_id INTEGER, account_id TEXT, domain TEXT, order_id TEXT, order_date TEXT, first_seen TEXT, total REAL, currency TEXT, items TEXT, promo TEXT, voucher TEXT, kind TEXT, cancelled INTEGER DEFAULT 0, delivered INTEGER DEFAULT 0, delivery_date TEXT, payment TEXT, updated_at TEXT, status TEXT, returned INTEGER DEFAULT 0, shipping REAL);
+CREATE TABLE sns_deliveries(account_id TEXT, domain TEXT, lock TEXT, arrive TEXT, asins TEXT);
+CREATE TABLE rebuy_watch(id INTEGER PRIMARY KEY, user_id INTEGER, account_id TEXT, asin TEXT, domain TEXT, target REAL, bought TEXT);
+CREATE TABLE sync_requests(id INTEGER PRIMARY KEY, user_id INTEGER, account_id TEXT, domains TEXT, created_at TEXT, mode TEXT, done_at TEXT, picked_at TEXT, stop INTEGER);`);
+const meta = new Map(); const posts = []; const discordPost = async (u, b) => { posts.push(b); return { ok: true }; }; const shortN = a => (a.email || a.label || '').split('@')[0];
+const f = require('/home/claude/amazon-hub/feed.js')({ db, now: () => new Date().toISOString(), metaGet: k => meta.get(k), metaSet: (k, v) => meta.set(k, v), discordPost, shortN });
+let ok = true; const chk = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) ok = false; };
+const full = (asin, o) => f.fromProfile(1, [{ asin, domain: 'uk', status: 'ok', amazon: true, price: 5, inStock: true, promos: [], maxQty: 30, ...o }]);
+const fast = (asin, o) => f.compareFast(1, [{ asin, domain: 'uk', status: 'ok', amazon: true, price: 5, inStock: true, promos: [], maxQty: 30, ms: 900, ...o }]);
+full('B000000001'); full('B000000002', { maxQty: 5 }); full('B000000003', { price: 7.5 });
+chk(fast('B000000001').compared === 1, 'fresh full-page reading: compared');
+fast('B000000002', { maxQty: null }); fast('B000000003', { price: 7.5 });
+let v = f.fastView(1);
+chk(v.fields.price.pct === 100 && v.fields.seller.pct === 100 && v.fields.stock.pct === 100, 'price / seller / stock all match');
+chk(v.fields.limit.n === 3 && Math.abs(v.fields.limit.pct - 66.7) < 0.1 && v.diffs.some(d => d.asin === 'B000000002' && d.field === 'limit' && d.full === '5' && d.fast === 'not found'), 'limit 5 on the full page but not found fast: a difference, listed');
+chk(f.compareFast(1, [{ asin: 'B000000099', domain: 'uk', status: 'ok', amazon: true, price: 5, inStock: true }]).compared === 0, 'no full-page reading of that item: not compared');
+db.prepare("UPDATE amz_state SET seen_at=? WHERE asin='B000000001'").run(new Date(Date.now() - 11 * 60e3).toISOString());
+chk(fast('B000000001').compared === 0, 'full-page reading over 10 minutes old: not compared');
+chk(f.compareFast(1, [{ asin: 'B000000003', status: 'ok', amazon: false, otherSellers: true, needsAod: true, ms: 800 }]).compared === 0 && f.fastView(1).aod === 1, 'Amazon only under Other sellers: counted, not compared');
+chk(f.fastView(1).avgMs === 733, 'average read time kept');
+const before = posts.length; fast('B000000003', { price: 2 }); chk(posts.length === before, 'a fast reading never sends an alert (even a big price difference)');
+console.log(ok ? 'ALL OK' : 'SOME FAILED');

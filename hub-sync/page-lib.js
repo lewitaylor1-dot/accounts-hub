@@ -576,7 +576,9 @@
   // Amazon's own seller IDs per store (UK, DE, FR, IT, ES)
   const AMZ_SELLERS = new Set(['A3P5ROKL5A1OLE', 'A3JWKAKR8XB7XF', 'A1X6FK5RDHNB96', 'A11IL2PNWYJU7H', 'A1AT7YVPFBWXBL']);
   const isAmazonName = t => /^\s*amazon(\.(co\.uk|de|fr|it|es))?(\s+(eu|uk|services))?(\s*s\.?\s*[aà]\.?\s*r\.?\s*l\.?)?\s*$/i.test(t || '');
-  const vis2 = el => !!(el && (el.offsetParent || el.getClientRects().length));
+  let FAST = false; // true while reading a fetched page: nothing is drawn, so "visible" means not hidden by Amazon's own classes/attributes
+  const visF = el => { for (let e = el; e && e.nodeType === 1; e = e.parentElement) { if (e.hidden || /(^|\s)(a-hidden|aok-hidden|hidden|a-offscreen-hidden)(\s|$)/.test(typeof e.className === 'string' ? e.className : '') || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(e.getAttribute('style') || '')) return false; } return !!el; };
+  const vis2 = el => FAST ? visF(el) : !!(el && (el.offsetParent || el.getClientRects().length));
   function promoLines(scope, page) { // promotion / coupon lines shown for an offer (the hub decides which are promotions)
     // on the product page itself: only the buy box / main price area, never the other-sellers panel or product carousels
     const OTHER = '#aod-container, #all-offers-display, #aod-offer-list, #aod-pinned-offer, .a-carousel-container, [data-a-carousel-options], #sims-consolidated-1_feature_div, #sp_detail, #similarities_feature_div';
@@ -591,33 +593,42 @@
     return null;
   }
   // Amazon's "1K+ bought in past month" line, as a number (null when the page doesn't show one)
-  const boughtPM = () => { const m = /(\d+(?:[.,]\d+)?)\s*([KkMm])?\+?\s*bought in (?:the )?past month/.exec(txt(document.querySelector('#social-proofing-faceout-title-tk_bought, #socialProofingAsinFaceout_feature_div')) || txt(document.querySelector('#centerCol')).slice(0, 6000));
+  const boughtPM = (D = document) => { const m = /(\d+(?:[.,]\d+)?)\s*([KkMm])?\+?\s*bought in (?:the )?past month/.exec(txt(D.querySelector('#social-proofing-faceout-title-tk_bought, #socialProofingAsinFaceout_feature_div')) || txt(D.querySelector('#centerCol')).slice(0, 6000));
     if (!m) return null; const n = +m[1].replace(',', '.'); return Math.round(n * (/k/i.test(m[2] || '') ? 1000 : /m/i.test(m[2] || '') ? 1e6 : 1)); };
-  async function productInfo(aod) {
-    const st = pageState(); if (st === 'blocked') return { status: 'blocked' };
-    const asin = (/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/.exec(location.pathname) || [])[1] || null;
-    if (/page not found|looking for something\?|dogs of amazon/i.test(document.title + ' ' + txt(document.querySelector('#g, #a-page')).slice(0, 300)) && !document.querySelector('#productTitle')) return { status: 'gone', asin };
+  async function productInfo(aod, D = document, asinGiven = null) {
+    if (D === document) { const st = pageState(); if (st === 'blocked') return { status: 'blocked' }; }
+    const asin = asinGiven || (/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/.exec(location.pathname) || [])[1] || null;
+    if (/page not found|looking for something\?|dogs of amazon/i.test(D.title + ' ' + txt(D.querySelector('#g, #a-page')).slice(0, 300)) && !D.querySelector('#productTitle')) return { status: 'gone', asin };
     if (aod) { // the "Other sellers" panel: find Amazon's offer in it
-      for (let i = 0; i < 20 && !document.querySelector('#aod-offer-list, #aod-pinned-offer'); i++) await new Promise(r => setTimeout(r, 500));
-      const offers = [...document.querySelectorAll('#aod-pinned-offer, #aod-offer-list > div, #aod-offer')];
+      for (let i = 0; i < 20 && !D.querySelector('#aod-offer-list, #aod-pinned-offer'); i++) await new Promise(r => setTimeout(r, 500));
+      const offers = [...D.querySelectorAll('#aod-pinned-offer, #aod-offer-list > div, #aod-offer')];
       const am = offers.find(o => { const sb = o.querySelector('#aod-offer-soldBy, [id*="soldBy"]'); const link = sb && sb.querySelector('a[href*="seller="]'); const id = link ? (/seller=([A-Z0-9]+)/.exec(link.getAttribute('href')) || [])[1] : null; return (id && AMZ_SELLERS.has(id)) || isAmazonName(txt(sb).replace(/^sold by\s*/i, '').split('\n').pop()); });
       if (!am) return { status: 'ok', asin, amazon: false, seller: 'not sold by Amazon' };
       const pm = firstMoney(txt(am.querySelector('.a-price .a-offscreen, .a-price')));
       return { status: 'ok', asin, amazon: true, price: pm ? pm.value : null, inStock: true, promos: promoLines(am), maxQty: maxQtyIn(am), from: 'other sellers' };
     }
-    const buy = document.querySelector('#buybox, #desktop_buybox, #rightCol') || document.body;
+    const buy = D.querySelector('#buybox, #desktop_buybox, #rightCol') || D.body;
     // the main buy box's own seller only: other forms on the page (Subscribe & Save, "add to basket" widgets) carry Amazon's
     // merchant ID even when the one-time offer in the buy box is a third-party seller's (their repriced £4.59…£4.69 was read as Amazon's)
-    const mid = (document.querySelector('#addToCart input[name="merchantID"], #addToCart_feature_div input[name="merchantID"], #buybox #addToCart input#merchantID') || {}).value || '';
-    const soldBy = txt(document.querySelector('#sellerProfileTriggerId, [offer-display-feature-name="desktop-merchant-info"] .offer-display-feature-text-message, #merchant-info, #tabular-buybox .tabular-buybox-text[tabular-attribute-name="Sold by"], #merchantInfoFeature_feature_div a, #merchantInfoFeature_feature_div .offer-display-feature-text-message'));
+    const mid = (D.querySelector('#addToCart input[name="merchantID"], #addToCart_feature_div input[name="merchantID"], #buybox #addToCart input#merchantID') || {}).value || '';
+    const soldBy = txt(D.querySelector('#sellerProfileTriggerId, [offer-display-feature-name="desktop-merchant-info"] .offer-display-feature-text-message, #merchant-info, #tabular-buybox .tabular-buybox-text[tabular-attribute-name="Sold by"], #merchantInfoFeature_feature_div a, #merchantInfoFeature_feature_div .offer-display-feature-text-message'));
     const sellerName = soldBy.split('\n').map(x => x.trim()).filter(Boolean).pop() || '';
-    const amazon = sellerName ? (isAmazonName(sellerName) || /sold by amazon(\.co\.uk|\.de|\.fr|\.it|\.es)?\s*\.?\s*$/i.test(sellerName)) : (AMZ_SELLERS.has(mid.toUpperCase()) || /(?:ships from and )?sold by amazon(\.co\.uk|\.de|\.fr|\.it|\.es)?\b(?! (?:eu )?marketplace)/i.test(txt(document.querySelector('#merchant-info')))); // a named seller in the buy box decides it
-    const avail = txt(document.querySelector('#availability, #outOfStock, #outOfStockBuyBox_feature_div')).slice(0, 200);
-    const canBuy = !!document.querySelector('#add-to-cart-button, #buy-now-button') && !/currently unavailable|out of stock|nicht verfügbar|indisponible|non disponibile|no disponible/i.test(avail);
-    const otherSellers = !!document.querySelector('#aod-ingress-link, [data-action="show-all-offers-display"], #buybox-see-all-buying-choices, a[href*="aod=1"], #olpLinkWidget_feature_div a, a[href*="offer-listing"]') || /other sellers on amazon|new \(\d+\) from|weitere anbieter|autres vendeurs|altri venditori|otros vendedores/i.test(txt(document.querySelector('#olpLinkWidget_feature_div, #moreBuyingChoices_feature_div, #dynamic-aod-ingress-box')));
-    if (!amazon) return { status: 'ok', asin, amazon: false, seller: (soldBy || mid || (canBuy ? 'another seller' : 'nobody')).slice(0, 80), otherSellers, inStock: canBuy, bought: boughtPM() };
-    const pm = firstMoney(txt(document.querySelector('#corePrice_feature_div .a-offscreen, #corePriceDisplay_desktop_feature_div .a-price .a-offscreen, #apex_desktop .a-price .a-offscreen, #price_inside_buybox, #newBuyBoxPrice, #sns-base-price')));
-    return { status: 'ok', asin, amazon: true, price: pm ? pm.value : null, inStock: canBuy, promos: promoLines(document, true), maxQty: maxQtyIn(buy), from: 'buy box', bought: boughtPM() };
+    const amazon = sellerName ? (isAmazonName(sellerName) || /sold by amazon(\.co\.uk|\.de|\.fr|\.it|\.es)?\s*\.?\s*$/i.test(sellerName)) : (AMZ_SELLERS.has(mid.toUpperCase()) || /(?:ships from and )?sold by amazon(\.co\.uk|\.de|\.fr|\.it|\.es)?\b(?! (?:eu )?marketplace)/i.test(txt(D.querySelector('#merchant-info')))); // a named seller in the buy box decides it
+    const avail = txt(D.querySelector('#availability, #outOfStock, #outOfStockBuyBox_feature_div')).slice(0, 200);
+    const canBuy = !!D.querySelector('#add-to-cart-button, #buy-now-button') && !/currently unavailable|out of stock|nicht verfügbar|indisponible|non disponibile|no disponible/i.test(avail);
+    const otherSellers = !!D.querySelector('#aod-ingress-link, [data-action="show-all-offers-display"], #buybox-see-all-buying-choices, a[href*="aod=1"], #olpLinkWidget_feature_div a, a[href*="offer-listing"]') || /other sellers on amazon|new \(\d+\) from|weitere anbieter|autres vendeurs|altri venditori|otros vendedores/i.test(txt(D.querySelector('#olpLinkWidget_feature_div, #moreBuyingChoices_feature_div, #dynamic-aod-ingress-box')));
+    if (!amazon) return { status: 'ok', asin, amazon: false, seller: (soldBy || mid || (canBuy ? 'another seller' : 'nobody')).slice(0, 80), otherSellers, inStock: canBuy, bought: boughtPM(D) };
+    const pm = firstMoney(txt(D.querySelector('#corePrice_feature_div .a-offscreen, #corePriceDisplay_desktop_feature_div .a-price .a-offscreen, #apex_desktop .a-price .a-offscreen, #price_inside_buybox, #newBuyBoxPrice, #sns-base-price')));
+    return { status: 'ok', asin, amazon: true, price: pm ? pm.value : null, inStock: canBuy, promos: promoLines(D, true), maxQty: maxQtyIn(buy), from: 'buy box', bought: boughtPM(D) };
+  }
+
+  // the same reading, from the page's HTML fetched in the background (no pictures, scripts or drawing): used by the fast-read test profile
+  async function productInfoFast(asin) {
+    const t0 = Date.now(); const r = await fetch('/dp/' + asin + '?smid=A3P5ROKL5A1OLE&psc=1', { credentials: 'include' }).catch(() => null); if (!r) return { status: 'error', message: 'no response' };
+    if (/\/ap\/signin/.test(r.url)) return { status: 'signed_out' }; if (/validateCaptcha|\/errors\//.test(r.url)) return { status: 'blocked' };
+    const html = await r.text(); if (/validateCaptcha|Enter the characters you see below|Type the characters you see in this image/i.test(html)) return { status: 'blocked' };
+    const D = new DOMParser().parseFromString(html, 'text/html'); FAST = true;
+    try { const x = await productInfo(false, D, asin); x.ms = Date.now() - t0; if (x.status === 'ok' && x.amazon === false && x.otherSellers) x.needsAod = true; return x; } finally { FAST = false; }
   }
 
   // ---- Tracking tab: an order's parcels (order-details page) and one parcel's tracking page ----
@@ -789,5 +800,5 @@
     }
     return { status: 'ok', removed };
   }
-  globalThis.HUBLIB = { basketRead, basketAdd, basketRemove, trackOrder, trackPackage, productInfo, snsGone, upcomingItems, pageAsins, payIssue, paymentHold, accountBan, invoices, cancelItems, snsAction, snsConfirm, summary, pageInfo, signinKind, track, address, signedIn, orders, details, snsCount, deliveries, email, snapshot, pageState, _test: { trackOrderScan, parseEvents, findCarrier, findTrackingId, findDelivered, readItems, SECURITY_RE, BAN_CLOSED_RE, BAN_HOLD_RE, relDate, findOtp, datesIn, moneyIn, firstDate, firstMoney } };
+  globalThis.HUBLIB = { productInfoFast, basketRead, basketAdd, basketRemove, trackOrder, trackPackage, productInfo, snsGone, upcomingItems, pageAsins, payIssue, paymentHold, accountBan, invoices, cancelItems, snsAction, snsConfirm, summary, pageInfo, signinKind, track, address, signedIn, orders, details, snsCount, deliveries, email, snapshot, pageState, _test: { trackOrderScan, parseEvents, findCarrier, findTrackingId, findDelivered, readItems, SECURITY_RE, BAN_CLOSED_RE, BAN_HOLD_RE, relDate, findOtp, datesIn, moneyIn, firstDate, firstMoney } };
 })();

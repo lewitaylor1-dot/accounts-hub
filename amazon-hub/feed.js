@@ -192,6 +192,43 @@ CREATE TABLE IF NOT EXISTS feed_clears(user_id INTEGER NOT NULL REFERENCES users
     const turn = rest.length <= turnN ? rest : rest.slice(off, off + turnN).concat(off + turnN > rest.length ? rest.slice(0, off + turnN - rest.length) : []);
     return pend.slice(0, max).concat(turn).slice(0, Math.max(max, pend.length + turnN)).map(({ asin, domain }) => ({ asin, domain }));
   }
+  // ---------- fast-read test: a third Discount profile reads every item without opening the page; compared with the loops' full-page readings ----------
+  function testWatch(userId) { return amazonWatchAll(userId, 300, 120, userId + '|test').filter(x => (x.domain || 'uk') === 'uk'); } // its own rotation, so it never shifts the loops'
+  function fastEnsure() { db.exec(`CREATE TABLE IF NOT EXISTS fr_stats(user_id INTEGER, field TEXT, n INTEGER DEFAULT 0, ok INTEGER DEFAULT 0, PRIMARY KEY(user_id, field));
+    CREATE TABLE IF NOT EXISTS fr_diff(id INTEGER PRIMARY KEY, user_id INTEGER, at TEXT, asin TEXT, field TEXT, full TEXT, fast TEXT);
+    CREATE TABLE IF NOT EXISTS fr_meta(user_id INTEGER PRIMARY KEY, reads INTEGER DEFAULT 0, compared INTEGER DEFAULT 0, ms INTEGER DEFAULT 0, aod INTEGER DEFAULT 0, started TEXT)`); }
+  function compareFast(userId, list) {
+    fastEnsure(); const out = { compared: 0 };
+    const bump = db.prepare('INSERT INTO fr_stats(user_id,field,n,ok) VALUES(?,?,1,?) ON CONFLICT(user_id,field) DO UPDATE SET n=n+1, ok=ok+excluded.ok');
+    const diff = db.prepare('INSERT INTO fr_diff(user_id,at,asin,field,full,fast) VALUES(?,?,?,?,?,?)');
+    db.prepare('INSERT INTO fr_meta(user_id,started) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING').run(userId, now());
+    for (const r of (Array.isArray(list) ? list : []).slice(0, 50)) {
+      const asin = String(r && r.asin || '').toUpperCase(); if (!/^[A-Z0-9]{10}$/.test(asin) || !r || r.status !== 'ok') continue;
+      db.prepare('UPDATE fr_meta SET reads=reads+1, ms=ms+?, aod=aod+? WHERE user_id=?').run(Math.max(0, Math.min(60000, +r.ms || 0)), r.needsAod ? 1 : 0, userId);
+      if (r.needsAod) continue; // Amazon only under "Other sellers": the test doesn't read that panel, so nothing to compare
+      const prev = db.prepare("SELECT * FROM amz_state WHERE user_id=? AND asin=? AND domain='uk'").get(userId, asin);
+      if (!prev || !prev.seen_at || Date.now() - Date.parse(prev.seen_at) > 10 * 60e3) continue; // only against a full-page reading from the last 10 minutes
+      const am = r.amazon === true ? 1 : 0; const sp = am ? splitPromo(Array.isArray(r.promos) ? r.promos.map(x => String(x).slice(0, 160)) : [], null, asin, 'uk') : { promoText: '' };
+      const f = { seller: [prev.amazon ? 'Amazon' : 'not Amazon', am ? 'Amazon' : 'not Amazon'] };
+      if (am && prev.amazon) {
+        f.stock = [prev.in_stock ? 'in stock' : 'out of stock', r.inStock ? 'in stock' : 'out of stock'];
+        const pr = Number.isFinite(+r.price) && +r.price > 0 ? Math.round(+r.price * 100) / 100 : null; if (pr != null && prev.price != null) f.price = ['£' + (+prev.price).toFixed(2), '£' + pr.toFixed(2)]; else if (pr == null) f.price = ['£' + (prev.price != null ? (+prev.price).toFixed(2) : '?'), 'not found'];
+        f.promo = [prev.promo || '(none)', sp.promoText || '(none)'];
+        const mq = r.maxQty != null && Number.isFinite(+r.maxQty) ? String(Math.trunc(+r.maxQty)) : 'not found'; if (prev.max_qty != null || mq !== 'not found') f.limit = [prev.max_qty != null ? String(prev.max_qty) : 'not found', mq];
+      }
+      out.compared++; db.prepare('UPDATE fr_meta SET compared=compared+1 WHERE user_id=?').run(userId);
+      for (const [k, [a, b]] of Object.entries(f)) { const ok = a === b ? 1 : 0; bump.run(userId, k, ok); if (!ok) diff.run(userId, now(), asin, k, a.slice(0, 160), b.slice(0, 160)); }
+    }
+    db.prepare('DELETE FROM fr_diff WHERE user_id=? AND id NOT IN (SELECT id FROM fr_diff WHERE user_id=? ORDER BY id DESC LIMIT 200)').run(userId, userId);
+    return out;
+  }
+  function fastView(userId) {
+    fastEnsure(); const m = db.prepare('SELECT * FROM fr_meta WHERE user_id=?').get(userId); if (!m) return null;
+    const st = Object.fromEntries(db.prepare('SELECT field, n, ok FROM fr_stats WHERE user_id=?').all(userId).map(r => [r.field, { n: r.n, pct: r.n ? Math.round(r.ok / r.n * 1000) / 10 : null }]));
+    return { started: m.started, reads: m.reads, compared: m.compared, aod: m.aod, avgMs: m.reads ? Math.round(m.ms / m.reads) : null, fields: st,
+      diffs: db.prepare('SELECT at, asin, field, full, fast FROM fr_diff WHERE user_id=? ORDER BY id DESC LIMIT 15').all(userId) };
+  }
+  function fastReset(userId) { fastEnsure(); for (const t of ['fr_stats', 'fr_diff', 'fr_meta']) db.prepare('DELETE FROM ' + t + ' WHERE user_id=?').run(userId); }
   // the Discount profile's readings of Amazon's own offer: any change is flagged (any price drop or rise, a promotion appearing,
   // changing or ending, the per-customer limit changing, Amazon going out of stock or coming back). Only Amazon's own offer counts.
   function fromProfile(userId, list) {
@@ -695,7 +732,7 @@ CREATE TABLE IF NOT EXISTS feed_clears(user_id INTEGER NOT NULL REFERENCES users
       .sort((a, b) => (b.live - a.live) || b.first.localeCompare(a.first) || b.last.localeCompare(a.last)).slice(0, 400);
   }
   const watchStatus = userId => { try { const r = db.prepare('SELECT COUNT(*) n, MAX(seen_at) last FROM amz_state WHERE user_id=?').get(userId); const h = db.prepare('SELECT COUNT(*) n FROM amz_state WHERE user_id=? AND seen_at > ?').get(userId, new Date(Date.now() - 3600e3).toISOString()); ensure(); return { items: r.n, lastAt: r.last, lastHour: h.n, skipped3p: skipped3p.get(String(userId)) || 0 }; } catch (e) { return { items: 0 }; } };
-  return { getReplenCfg, setReplenCfg, autoEditAlert, autoEditView, autoEditSet, queueAutoEdit, promoLog, doneAll, remind, watchStatus, amazonWatch, fromProfile, wordingList, decideWording, takeFreshWording: () => freshWording.splice(0), coverage, saveUpcoming, openCount, done, keyOk, watchlist, receive, saveSubs, newKey, status, setCfg, test, alertsFor, watchedFor, markDirty: () => { dirty = true; },
+  return { getReplenCfg, setReplenCfg, autoEditAlert, autoEditView, autoEditSet, queueAutoEdit, promoLog, doneAll, remind, watchStatus, amazonWatch, testWatch, compareFast, fastView, fastReset, fromProfile, wordingList, decideWording, takeFreshWording: () => freshWording.splice(0), coverage, saveUpcoming, openCount, done, keyOk, watchlist, receive, saveSubs, newKey, status, setCfg, test, alertsFor, watchedFor, markDirty: () => { dirty = true; },
     rebuyList: uid => db.prepare('SELECT r.*, (SELECT price FROM amz_state s WHERE s.user_id=r.user_id AND s.asin=r.asin AND s.domain=r.domain) AS now_price, (SELECT seen_at FROM amz_state s WHERE s.user_id=r.user_id AND s.asin=r.asin AND s.domain=r.domain) AS seen_at FROM rebuy_watch r WHERE r.user_id=? ORDER BY r.added_at DESC').all(uid),
     rebuyAdd: (uid, b) => { const asin = String(b.asin || '').toUpperCase(); const dom = ['uk', 'de', 'fr', 'it', 'es'].includes(b.domain) ? b.domain : 'uk'; if (!/^[A-Z0-9]{10}$/.test(asin)) throw new Error('Not an ASIN');
       const t = b.target != null && isFinite(+b.target) && +b.target > 0 ? Math.round(+b.target * 100) / 100 : null;

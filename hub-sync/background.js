@@ -604,6 +604,21 @@ async function watchLoop() {
       let r; try { r = await hub('/api/amazon-watch/results?i=' + encodeURIComponent(await installId())); } catch (e) { await sleepMs(60000); continue; }
       const list = (r && r.list) || []; const pace = Array.isArray(r && r.pace) ? r.pace : [5000, 9000];
       if (!list.length) { await close(); await sleepMs(5 * 60000); continue; }
+      if (r && r.test) { // fast-read test profile: reads every item from the page's HTML, the hub compares with the loops' readings; sends no alerts, adds nothing to the basket
+        let bl = false; const tab = await tabOk(); if (!/^https:\/\/www\.amazon\.co\.uk\//.test((await chrome.tabs.get(tab).catch(() => ({}))).url || '')) await nav(tab, 'https://www.amazon.co.uk/');
+        if (laps === 0) await log('Fast-read test: this profile is the test. It reads ' + list.length + ' items without opening their pages; results show on the hub\'s Portal offers panel. No alerts come from it.');
+        for (const it of list) {
+          const cc = await cfg(); if (cc.key !== 'portal' || cc.amazonWatch === false) break;
+          const res = await call(tab, 'productInfoFast', [it.asin]).catch(e => ({ status: 'error', message: String(e.message || e).slice(0, 120) }));
+          if (res && res.status === 'blocked') { bl = true; break; }
+          if (res && res.status === 'signed_out') { await log('Fast-read test: Amazon says this profile is signed out. Sign it in to Amazon; the test waits 20 minutes'); bl = true; break; }
+          try { await hub('/api/amazon-watch/results?test=1', { method: 'POST', body: JSON.stringify([{ asin: it.asin, domain: 'uk', ...(res || { status: 'error' }) }]) }); } catch (e) { }
+          await chrome.storage.session.set({ watchBeat: Date.now() }); await jitter(pace[0], pace[1]);
+        }
+        laps++; if (laps % 5 === 1) await log('Fast-read test: lap ' + laps + ' done (' + list.length + ' items, no alerts sent)');
+        if (bl) { try { await hub('/api/amazon-watch/results?ev=blocked&i=' + encodeURIComponent(await installId()), { method: 'POST', body: '{}' }); } catch (e) { } await log('Fast-read test: Amazon showed a robot check (counted for the test); pausing 20 minutes'); await close(); await sleepMs(20 * 60000); }
+        continue;
+      }
       let blocked = false; const listSet = new Set(list.filter(x => (x.domain === 'uk' || !x.domain) && !x.salesOnly).map(x => x.asin)); const queue = list.slice();
       while (queue.length) { const it = queue.shift();
         const cc = await cfg(); if (cc.key !== 'portal' || cc.amazonWatch === false) break;
@@ -644,7 +659,7 @@ async function watchLoop() {
         if (gone.length) { try { await nav(w.tabId, 'https://www.amazon.co.uk/gp/cart/view.html'); const rr = await call(w.tabId, 'basketRemove', [gone]); for (const k of gone) delete m[k]; ch = true; B.at = 0; if (rr && rr.removed) await log('Basket: removed ' + rr.removed + ' item' + (rr.removed === 1 ? '' : 's') + ' no longer on the watch'); } catch (e) { } }
         if (ch) await chrome.storage.local.set({ basketMine: m }); }
       laps++; if (laps % 10 === 1) await log('Amazon watch: lap ' + laps + ' done (' + list.length + ' items' + (r && r.of > 1 ? ', loop ' + r.loop + ' of ' + r.of : '') + (B.at ? ', ' + B.have.size + ' in the basket, read every ' + Math.round(B.every / 1000) + ' s' : '') + ')');
-      if (blocked) { await log('Amazon showed a robot check; the Amazon watch pauses for 20 minutes'); await close(); await sleepMs(20 * 60000); }
+      if (blocked) { try { await hub('/api/amazon-watch/results?ev=blocked&i=' + encodeURIComponent(await installId()), { method: 'POST', body: '{}' }); } catch (e) { } await log('Amazon showed a robot check; the Amazon watch pauses for 20 minutes'); await close(); await sleepMs(20 * 60000); }
     }
   } catch (e) { await log('Amazon watch stopped: ' + (e.message || e)); }
   finally { clearInterval(keep); await close(); watching = false; }
